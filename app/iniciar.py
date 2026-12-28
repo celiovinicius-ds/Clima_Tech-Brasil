@@ -6,11 +6,27 @@ import plotly.graph_objects as go
 import streamlit as st
 
 st.set_page_config(
-    page_title="ClimaTech Goiás — Painel Climático",
+    page_title="ClimaTech Brasil — Painel Climático",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
+
+# Para adicionar um novo estado no futuro (ex: SP, DF, MT), basta adicionar aqui:
+ESTADOS_CONFIG = {
+    "GO": {
+        "nome": "Goiás",
+        "prefixo": "goias",
+        "capital": "Goiânia",
+        "total_municipios": 246,
+    },
+    "TO": {
+        "nome": "Tocantins",
+        "prefixo": "tocantins",
+        "capital": "Palmas",
+        "total_municipios": 139,
+    },
+}
 
 st.markdown(
     """
@@ -139,22 +155,34 @@ def descrever_wmo(codigo) -> str:
         return "🌤️ Tempo variável"
 
 
+def pasta_estado(uf: str) -> str:
+    return f"dados/{uf.lower()}"
+
+
 @st.cache_data
-def carregar_municipios():
-    return pd.read_csv("dados/municipios_goias.csv")
+def carregar_municipios(uf: str) -> pd.DataFrame:
+    prefixo = ESTADOS_CONFIG[uf]["prefixo"]
+    caminho = f"{pasta_estado(uf)}/municipios_{prefixo}.csv"
+    df = pd.read_csv(caminho)
+    # Normaliza para 'nome' tanto no CSV antigo (GO) quanto no novo padrão (TO+)
+    if "municipio" in df.columns and "nome" not in df.columns:
+        df["nome"] = df["municipio"]
+    return df
 
 
-def listar_anos_disponiveis():
+def listar_anos_disponiveis(uf: str):
+    prefixo = ESTADOS_CONFIG[uf]["prefixo"]
+    base_hist = f"{pasta_estado(uf)}/historico"
     anos = set()
-    for arq in glob.glob("dados/historico/clima_goias_*.csv.gz"):
-        ano_str = os.path.basename(arq).replace("clima_goias_", "").replace(".csv.gz", "")
+    for arq in glob.glob(f"{base_hist}/clima_{prefixo}_*.csv.gz"):
+        ano_str = os.path.basename(arq).replace(f"clima_{prefixo}_", "").replace(".csv.gz", "")
         if ano_str.isdigit():
             anos.add(int(ano_str))
-    for arq in glob.glob("dados/historico/tmp/*_lote_*.csv.gz"):
+    for arq in glob.glob(f"{base_hist}/tmp/*_lote_*.csv.gz"):
         ano_str = os.path.basename(arq).split("_lote_")[0]
         if ano_str.isdigit():
             anos.add(int(ano_str))
-    for arq in glob.glob("dados/historico/tmp/*_chunk_*.csv.gz"):
+    for arq in glob.glob(f"{base_hist}/tmp/*_chunk_*.csv.gz"):
         ano_str = os.path.basename(arq).split("_chunk_")[0]
         if ano_str.isdigit():
             anos.add(int(ano_str))
@@ -162,14 +190,16 @@ def listar_anos_disponiveis():
 
 
 @st.cache_data(ttl=300)
-def carregar_ano(ano: int) -> pd.DataFrame:
-    arq_completo = f"dados/historico/clima_goias_{ano}.csv.gz"
+def carregar_ano(uf: str, ano: int) -> pd.DataFrame:
+    prefixo = ESTADOS_CONFIG[uf]["prefixo"]
+    base_hist = f"{pasta_estado(uf)}/historico"
+    arq_completo = f"{base_hist}/clima_{prefixo}_{ano}.csv.gz"
     if os.path.exists(arq_completo):
         df = pd.read_csv(arq_completo)
     else:
         lotes = sorted(
-            glob.glob(f"dados/historico/tmp/{ano}_lote_*.csv.gz")
-            + glob.glob(f"dados/historico/tmp/{ano}_chunk_*.csv.gz")
+            glob.glob(f"{base_hist}/tmp/{ano}_lote_*.csv.gz")
+            + glob.glob(f"{base_hist}/tmp/{ano}_chunk_*.csv.gz")
         )
         df = pd.concat([pd.read_csv(l) for l in lotes], ignore_index=True)
 
@@ -188,16 +218,16 @@ def carregar_ano(ano: int) -> pd.DataFrame:
 
 
 @st.cache_data(ttl=300)
-def carregar_clima_atual_local():
-    caminho = "dados/clima_atual.csv"
+def carregar_clima_atual_local(uf: str):
+    caminho = f"{pasta_estado(uf)}/clima_atual.csv"
     if not os.path.exists(caminho):
         return None
     return pd.read_csv(caminho)
 
 
 @st.cache_data(ttl=300)
-def carregar_previsao_local():
-    caminho = "dados/previsao_7dias.csv"
+def carregar_previsao_local(uf: str):
+    caminho = f"{pasta_estado(uf)}/previsao_7dias.csv"
     if not os.path.exists(caminho):
         return None
     return pd.read_csv(caminho)
@@ -238,11 +268,11 @@ def buscar_clima_atual_ao_vivo(lat: float, lon: float):
     }
 
 
-def obter_tempo_agora(info_cidade):
+def obter_tempo_agora(uf: str, info_cidade):
     try:
         return buscar_clima_atual_ao_vivo(float(info_cidade["latitude"]), float(info_cidade["longitude"]))
     except Exception:
-        df_local = carregar_clima_atual_local()
+        df_local = carregar_clima_atual_local(uf)
         if df_local is None:
             return None
         linhas = df_local[df_local["codigo_ibge"] == info_cidade["codigo_ibge"]]
@@ -251,7 +281,7 @@ def obter_tempo_agora(info_cidade):
         row = linhas.iloc[0]
 
         t_max, t_min = None, None
-        df_prev = carregar_previsao_local()
+        df_prev = carregar_previsao_local(uf)
         if df_prev is not None:
             p_cid = df_prev[df_prev["codigo_ibge"] == info_cidade["codigo_ibge"]].sort_values("data")
             if not p_cid.empty:
@@ -289,19 +319,34 @@ def buscar_previsao_7dias(lat: float, lon: float) -> pd.DataFrame:
     return df_p
 
 
-municipios = carregar_municipios()
-anos_disponiveis = listar_anos_disponiveis()
+# --- Sidebar: seletor de Estado (ClimaTech Brasil) ---
+st.sidebar.header("🌎 ClimaTech Brasil")
+ufs_disponiveis = list(ESTADOS_CONFIG.keys())
+uf_sel = st.sidebar.selectbox(
+    "Estado",
+    ufs_disponiveis,
+    index=0,
+    format_func=lambda u: f"{ESTADOS_CONFIG[u]['nome']} ({u})",
+)
+cfg = ESTADOS_CONFIG[uf_sel]
+
+municipios = carregar_municipios(uf_sel)
+anos_disponiveis = listar_anos_disponiveis(uf_sel)
 
 if not anos_disponiveis:
-    st.warning("Nenhum dado encontrado em `dados/historico/`. Rode `python scripts/02_baixar_historico.py` primeiro.")
+    st.warning(
+        f"Nenhum dado histórico encontrado em `{pasta_estado(uf_sel)}/historico/`. "
+        f"Rode `python scripts/02_baixar_historico.py {uf_sel}` primeiro."
+    )
     st.stop()
 
-st.sidebar.header("Filtros — Goiás (246 municípios)")
+st.sidebar.header(f"Filtros — {cfg['nome']} ({len(municipios)} municípios)")
 ano_sel = st.sidebar.selectbox("Ano", anos_disponiveis, index=0)
 
-df_ano = carregar_ano(ano_sel)
+df_ano = carregar_ano(uf_sel, ano_sel)
 cidades_no_ano = sorted(df_ano["nome_municipio"].unique())
-idx_padrao = cidades_no_ano.index("Goiânia") if "Goiânia" in cidades_no_ano else 0
+capital = cfg["capital"]
+idx_padrao = cidades_no_ano.index(capital) if capital in cidades_no_ano else 0
 cidade_sel = st.sidebar.selectbox("Município", cidades_no_ano, index=idx_padrao)
 
 if len(cidades_no_ano) < len(municipios):
@@ -326,14 +371,14 @@ else:
     else:
         sub_chuva = f"Total anual em {ano_sel}"
 
-st.title(f"📊 Painel Climático: {cidade_sel} ({ano_sel})")
+st.title(f"📊 ClimaTech Brasil: {cidade_sel} - {uf_sel} ({ano_sel})")
 st.caption(
     "Monitoramento meteorológico consolidado: temperatura, vento e radiação via **ERA5-Seamless (Open-Meteo)** "
     "e precipitação usando a fonte de maior acumulado anual (**CPTEC/INPE MERGE** ou **Open-Meteo**)."
 )
 
 # Card Tempo Agora (ao vivo com fallback automático para o robô)
-agora = obter_tempo_agora(info_cidade)
+agora = obter_tempo_agora(uf_sel, info_cidade)
 if agora and pd.notna(agora.get("temp")):
     prob_txt = f" · 🌧️ Chance chuva: <strong>{float(agora['prob']):.0f}%</strong>" if pd.notna(agora.get("prob")) else ""
     max_min_txt = ""
@@ -347,7 +392,7 @@ if agora and pd.notna(agora.get("temp")):
               <span class="now-temp">{float(agora['temp']):.1f} °C</span>
               <span class="now-cond">{descrever_wmo(agora.get('wmo'))}</span>
             </div>
-            <div class="now-source">Tempo agora em {cidade_sel} · {agora['origem']}</div>
+            <div class="now-source">Tempo agora em {cidade_sel} ({uf_sel}) · {agora['origem']}</div>
           </div>
           <div class="now-meta">
             🌡️ Sensação: <strong>{float(agora['sensacao']):.1f} °C</strong>{max_min_txt} ·
@@ -451,7 +496,7 @@ with tab2:
         name=f"Chuva ({fonte_chuva})", marker_color="#06b6d4"
     ))
     fig_chuva.update_layout(
-        title=f"Precipitação Diária em {cidade_sel} ({ano_sel}) — {fonte_chuva}",
+        title=f"Precipitação Diária em {cidade_sel} - {uf_sel} ({ano_sel}) — {fonte_chuva}",
         template="plotly_dark",
         paper_bgcolor="#0e1117",
         plot_bgcolor="#0e1117",
@@ -484,7 +529,7 @@ with tab4:
         "Chance Chuva (%)": st.column_config.NumberColumn(format="%.0f%%"),
         "Vento Máx (km/h)": st.column_config.NumberColumn(format="%.1f"),
     }
-    df_prev_local = carregar_previsao_local()
+    df_prev_local = carregar_previsao_local(uf_sel)
     if df_prev_local is not None:
         df_prev_cid = df_prev_local[df_prev_local["codigo_ibge"] == info_cidade["codigo_ibge"]].copy()
         if not df_prev_cid.empty:
