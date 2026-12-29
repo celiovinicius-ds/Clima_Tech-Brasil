@@ -8,12 +8,16 @@ import numpy as np
 import requests
 import xarray as xr
 
-# --- CONFIGURAÇÕES ---
-ARQUIVO_MUNICIPIOS = "dados/municipios_goias.csv"
-PASTA_HISTORICO = "dados/historico"
-ARQUIVO_PREVISAO = "dados/previsao_7dias.csv"
-ARQUIVO_ATUAL = "dados/clima_atual.csv"
+# --- CONFIGURAÇÕES MULTI-ESTADO ---
+# Para adicionar um novo estado no futuro (ex: SP, DF, MT), basta incluir aqui:
+ESTADOS = {
+    "go": {"nome": "Goiás", "prefixo": "goias"},
+    "to": {"nome": "Tocantins", "prefixo": "tocantins"},
+}
+
 CHUNK_SIZE = 50
+DIAS_PASSADOS = 14
+DIAS_PREVISAO = 14
 
 URL_FORECAST = "https://api.open-meteo.com/v1/forecast"
 URL_ARCHIVE = "https://archive-api.open-meteo.com/v1/archive"
@@ -47,13 +51,27 @@ COLUNAS_ATUAL = [
 ]
 
 
-def carregar_municipios():
+def caminhos_estado(uf: str):
+    prefixo = ESTADOS[uf]["prefixo"]
+    base = f"dados/{uf}"
+    return {
+        "municipios": f"{base}/municipios_{prefixo}.csv",
+        "historico": f"{base}/historico",
+        "previsao": f"{base}/previsao_14dias.csv",
+        "atual": f"{base}/clima_atual.csv",
+        "prefixo": prefixo,
+    }
+
+
+def carregar_municipios(caminho_csv: str, uf: str):
     municipios = []
-    with open(ARQUIVO_MUNICIPIOS, mode="r", encoding="utf-8") as f:
+    with open(caminho_csv, mode="r", encoding="utf-8") as f:
         for linha in csv.DictReader(f):
+            nome = (linha.get("nome") or linha.get("municipio") or "").strip()
             municipios.append({
-                "codigo_ibge": linha["codigo_ibge"],
-                "nome": linha["nome"],
+                "uf": uf,
+                "codigo_ibge": linha["codigo_ibge"].strip(),
+                "nome": nome,
                 "latitude": float(linha["latitude"]),
                 "longitude": float(linha["longitude"]),
             })
@@ -91,12 +109,11 @@ def requisitar_json(url, params, tentativas=4, timeout=45):
             time.sleep(espera)
 
 
-def atualizar_clima_atual(municipios, agora_br_str):
-    """Baixa o Tempo Agora das 246 cidades (executa rápido, em ~5s)."""
+def atualizar_clima_atual(uf: str, municipios, caminho_saida: str, agora_br_str: str):
     linhas = []
     lotes = list(dividir_em_lotes(municipios, CHUNK_SIZE))
     for i, lote in enumerate(lotes, start=1):
-        print(f"  [Tempo Agora] Lote {i}/{len(lotes)}...", flush=True)
+        print(f"  [{uf.upper()} Tempo Agora] Lote {i}/{len(lotes)}...", flush=True)
         params = {
             "latitude": ",".join(str(m["latitude"]) for m in lote),
             "longitude": ",".join(str(m["longitude"]) for m in lote),
@@ -128,25 +145,26 @@ def atualizar_clima_atual(municipios, agora_br_str):
             ])
         time.sleep(1.0)
 
-    with open(ARQUIVO_ATUAL, mode="w", encoding="utf-8", newline="") as f:
+    os.makedirs(os.path.dirname(caminho_saida), exist_ok=True)
+    with open(caminho_saida, mode="w", encoding="utf-8", newline="") as f:
         escritor = csv.writer(f)
         escritor.writerow(COLUNAS_ATUAL)
         escritor.writerows(linhas)
-    print(f"[TEMPO AGORA SALVO] {ARQUIVO_ATUAL} -> {len(linhas)} cidades", flush=True)
+    print(f"[{uf.upper()} TEMPO AGORA SALVO] {caminho_saida} -> {len(linhas)} cidades", flush=True)
 
 
-def buscar_forecast_e_passado_recente(municipios, hoje, agora_br_str):
+def buscar_forecast_e_passado_recente(uf: str, municipios, caminho_previsao: str, hoje: date, agora_br_str: str):
     linhas_previsao = []
     provisorio = {}
     lotes = list(dividir_em_lotes(municipios, CHUNK_SIZE))
     for i, lote in enumerate(lotes, start=1):
-        print(f"  [Forecast] Lote {i}/{len(lotes)}...", flush=True)
+        print(f"  [{uf.upper()} Forecast 14d] Lote {i}/{len(lotes)}...", flush=True)
         params = {
             "latitude": ",".join(str(m["latitude"]) for m in lote),
             "longitude": ",".join(str(m["longitude"]) for m in lote),
             "daily": ",".join(VARIAVEIS_FORECAST),
-            "past_days": 7,
-            "forecast_days": 7,
+            "past_days": DIAS_PASSADOS,
+            "forecast_days": DIAS_PREVISAO,
             "timezone": "America/Sao_Paulo",
         }
         dados_lote = requisitar_json(URL_FORECAST, params)
@@ -170,19 +188,20 @@ def buscar_forecast_e_passado_recente(municipios, hoje, agora_br_str):
                         provisorio[(mun["codigo_ibge"], data_str)] = valores
         time.sleep(1.5)
 
-    with open(ARQUIVO_PREVISAO, mode="w", encoding="utf-8", newline="") as f:
+    os.makedirs(os.path.dirname(caminho_previsao), exist_ok=True)
+    with open(caminho_previsao, mode="w", encoding="utf-8", newline="") as f:
         escritor = csv.writer(f)
         escritor.writerow(COLUNAS_PREVISAO)
         escritor.writerows(linhas_previsao)
-    print(f"[PREVISÃO SALVA] {ARQUIVO_PREVISAO} -> {len(linhas_previsao)} linhas", flush=True)
+    print(f"[{uf.upper()} PREVISÃO 14d SALVA] {caminho_previsao} -> {len(linhas_previsao)} linhas", flush=True)
     return provisorio
 
 
-def buscar_oficial_recente(municipios, inicio_janela, fim_oficial):
+def buscar_oficial_recente(uf: str, municipios, inicio_janela: date, fim_oficial: date):
     oficial = {}
     lotes = list(dividir_em_lotes(municipios, CHUNK_SIZE))
     for i, lote in enumerate(lotes, start=1):
-        print(f"  [Oficial ERA5] Lote {i}/{len(lotes)}...", flush=True)
+        print(f"  [{uf.upper()} Oficial ERA5] Lote {i}/{len(lotes)}...", flush=True)
         params = {
             "latitude": ",".join(str(m["latitude"]) for m in lote),
             "longitude": ",".join(str(m["longitude"]) for m in lote),
@@ -203,11 +222,12 @@ def buscar_oficial_recente(municipios, inicio_janela, fim_oficial):
     return oficial
 
 
-def buscar_merge_recente(municipios, inicio_janela, hoje):
+def buscar_merge_recente_todos(todos_municipios, inicio_janela: date, hoje: date):
+    """Baixa cada .grib2 do CPTEC/INPE MERGE apenas 1 vez e extrai para todos os estados."""
     chuva_merge = {}
-    codigos = [m["codigo_ibge"] for m in municipios]
-    lats = np.array([m["latitude"] for m in municipios], dtype=float)
-    lons_orig = np.array([m["longitude"] for m in municipios], dtype=float)
+    chaves_cid = [(m["uf"], m["codigo_ibge"]) for m in todos_municipios]
+    lats = np.array([m["latitude"] for m in todos_municipios], dtype=float)
+    lons_orig = np.array([m["longitude"] for m in todos_municipios], dtype=float)
     lats_da = xr.DataArray(lats, dims="cidade")
     dias_ok = 0
 
@@ -229,9 +249,9 @@ def buscar_merge_recente(municipios, inicio_janela, hoje):
                 ds.close()
                 os.remove(caminho_tmp)
                 data_str = d.strftime("%Y-%m-%d")
-                for cod, val in zip(codigos, vals):
+                for (uf, cod), val in zip(chaves_cid, vals):
                     v = 0.0 if (np.isnan(val) or val < 0) else float(val)
-                    chuva_merge[(cod, data_str)] = f"{v:.2f}"
+                    chuva_merge[(uf, cod, data_str)] = f"{v:.2f}"
                 dias_ok += 1
         except Exception as e:
             if os.path.exists(caminho_tmp):
@@ -239,12 +259,13 @@ def buscar_merge_recente(municipios, inicio_janela, hoje):
             print(f"  [MERGE] {d} indisponível ({e})", flush=True)
         d += timedelta(days=1)
 
-    print(f"[MERGE/INPE] {dias_ok} dias recentes obtidos com sucesso.", flush=True)
+    print(f"[MERGE/INPE] {dias_ok} dias recentes obtidos para todos os estados.", flush=True)
     return chuva_merge
 
 
-def atualizar_arquivo_ano(ano, municipios_map, provisorio, oficial, chuva_merge):
-    caminho = os.path.join(PASTA_HISTORICO, f"clima_goias_{ano}.csv.gz")
+def atualizar_arquivo_ano(uf: str, prefixo: str, pasta_historico: str, ano: int, municipios_map, provisorio, oficial, chuva_merge):
+    os.makedirs(pasta_historico, exist_ok=True)
+    caminho = os.path.join(pasta_historico, f"clima_{prefixo}_{ano}.csv.gz")
     registros = {}
     idx_chuva = VARIAVEIS_HISTORICO.index("precipitation_sum")
 
@@ -257,17 +278,22 @@ def atualizar_arquivo_ano(ano, municipios_map, provisorio, oficial, chuva_merge)
 
     chuva_anterior = {k: v[idx_chuva] for k, v in registros.items()}
 
+    # 1) Preenche dias faltantes/recentes com previsão (past_days)
     for (cod, data_str), valores in provisorio.items():
         if data_str.startswith(f"{ano}-") and (cod, data_str) not in oficial:
             registros[(cod, data_str)] = list(valores)
 
+    # 2) Quando o ERA5 oficial fecha, sobrescreve corrigindo
     for (cod, data_str), valores in oficial.items():
         if data_str.startswith(f"{ano}-"):
             registros[(cod, data_str)] = list(valores)
 
+    # 3) Aplica precipitação calibrada do CPTEC/INPE MERGE quando disponível
     for key in list(registros.keys()):
-        if key in chuva_merge:
-            registros[key][idx_chuva] = chuva_merge[key]
+        cod, data_str = key
+        chave_merge = (uf, cod, data_str)
+        if chave_merge in chuva_merge:
+            registros[key][idx_chuva] = chuva_merge[chave_merge]
         elif key in chuva_anterior and key in oficial and chuva_anterior[key] != "":
             registros[key][idx_chuva] = chuva_anterior[key]
 
@@ -277,36 +303,68 @@ def atualizar_arquivo_ano(ano, municipios_map, provisorio, oficial, chuva_merge)
         escritor.writerow(COLUNAS_HISTORICO)
         for cod, data_str in chaves_ordenadas:
             escritor.writerow([cod, municipios_map[cod], data_str] + registros[(cod, data_str)])
-    print(f"[HISTÓRICO ATUALIZADO] {caminho} -> {len(chaves_ordenadas)} linhas", flush=True)
+    print(f"[{uf.upper()} HISTÓRICO ATUALIZADO] {caminho} -> {len(chaves_ordenadas)} linhas", flush=True)
 
 
 def main():
-    os.makedirs(PASTA_HISTORICO, exist_ok=True)
     fuso_br = timezone(timedelta(hours=-3))
     agora_br = datetime.now(fuso_br)
     agora_br_str = agora_br.strftime("%d/%m/%Y %H:%M")
     hoje = agora_br.date()
 
-    municipios = carregar_municipios()
-    municipios_map = {m["codigo_ibge"]: m["nome"] for m in municipios}
+    # Carrega municípios de todos os estados configurados
+    dados_estados = {}
+    todos_municipios = []
+    falta_previsao = False
 
-    # Sempre atualiza o Tempo Agora (rápido, roda de 1 em 1h)
-    atualizar_clima_atual(municipios, agora_br_str)
+    for uf in ESTADOS:
+        paths = caminhos_estado(uf)
+        if not os.path.exists(paths["municipios"]):
+            print(f"[PULANDO {uf.upper()}] Arquivo não encontrado: {paths['municipios']}", flush=True)
+            continue
+        muns = carregar_municipios(paths["municipios"], uf)
+        dados_estados[uf] = {
+            "paths": paths,
+            "municipios": muns,
+            "map": {m["codigo_ibge"]: m["nome"] for m in muns},
+        }
+        todos_municipios.extend(muns)
+        if not os.path.exists(paths["previsao"]):
+            falta_previsao = True
 
-    # Atualiza Previsão 7d + ERA5 + MERGE/INPE só às 00h, 06h, 12h e 18h (ou se faltar o arquivo)
-    rodar_completo = (agora_br.hour in {0, 6, 12, 18}) or (not os.path.exists(ARQUIVO_PREVISAO))
+    # Sempre atualiza o Tempo Agora de todos os estados (roda de 1 em 1h)
+    for uf, info in dados_estados.items():
+        atualizar_clima_atual(uf, info["municipios"], info["paths"]["atual"], agora_br_str)
+
+    # Modo completo às 00h, 06h, 12h e 18h BRT (ou se algum estado ainda não tiver previsao_14dias.csv)
+    rodar_completo = (agora_br.hour in {0, 6, 12, 18}) or falta_previsao
     if not rodar_completo:
         print(f"[MODO RÁPIDO] Hora {agora_br.hour:02d}h BRT: apenas Tempo Agora atualizado.", flush=True)
         return
 
-    provisorio = buscar_forecast_e_passado_recente(municipios, hoje, agora_br_str)
-    inicio_janela = hoje - timedelta(days=14)
+    inicio_janela = hoje - timedelta(days=DIAS_PASSADOS)
     fim_oficial = hoje - timedelta(days=2)
-    oficial = buscar_oficial_recente(municipios, inicio_janela, fim_oficial)
-    chuva_merge = buscar_merge_recente(municipios, inicio_janela, hoje)
 
-    for ano in sorted({inicio_janela.year, hoje.year}):
-        atualizar_arquivo_ano(ano, municipios_map, provisorio, oficial, chuva_merge)
+    chuva_merge = buscar_merge_recente_todos(todos_municipios, inicio_janela, hoje)
+
+    for uf, info in dados_estados.items():
+        print(f"\n=== Atualização completa: {uf.upper()} ===", flush=True)
+        provisorio = buscar_forecast_e_passado_recente(
+            uf, info["municipios"], info["paths"]["previsao"], hoje, agora_br_str
+        )
+        oficial = buscar_oficial_recente(uf, info["municipios"], inicio_janela, fim_oficial)
+
+        for ano in sorted({inicio_janela.year, hoje.year}):
+            atualizar_arquivo_ano(
+                uf,
+                info["paths"]["prefixo"],
+                info["paths"]["historico"],
+                ano,
+                info["map"],
+                provisorio,
+                oficial,
+                chuva_merge,
+            )
 
 
 if __name__ == "__main__":

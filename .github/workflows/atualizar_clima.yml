@@ -1,4 +1,4 @@
-name: Atualizar Clima Goiás (Tempo Agora 1h / Histórico 6h)
+name: Atualizar ClimaTech Brasil (Tempo Agora 1h / Histórico 6h)
 
 on:
   schedule:
@@ -27,12 +27,12 @@ jobs:
           sudo apt-get -qq install -y libeccodes0 libeccodes-dev
           pip install requests numpy xarray cfgrib eccodes
 
-      - name: Rodar robô de atualização
+      - name: Rodar robô de atualização (GO + TO)
         run: python scripts/03_atualizar_clima_diario.py
 
       - name: Salvar atualizações no GitHub
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add dados/clima_atual.csv dados/previsao_7dias.csv dados/historico/
-          git diff --cached --quiet || (git commit -m "🤖 Atualização automática (Tempo Agora + Open-Meteo + MERGE)" && git push)
+          git add dados/
+          git diff --cached --quiet || (git commit -m "🤖 Atualização automática ClimaTech Brasil (Tempo Agora + Open-Meteo + MERGE)" && git push)
