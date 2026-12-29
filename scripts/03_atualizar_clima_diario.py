@@ -78,6 +78,19 @@ def carregar_municipios(caminho_csv: str, uf: str):
     return municipios
 
 
+def previsao_tem_todos_municipios(caminho_previsao: str, codigos_esperados: set) -> bool:
+    """Retorna False se o arquivo não existir ou se faltar algum município/distrito novo."""
+    if not os.path.exists(caminho_previsao):
+        return False
+    presentes = set()
+    with open(caminho_previsao, mode="r", encoding="utf-8") as f:
+        for linha in csv.DictReader(f):
+            cod = (linha.get("codigo_ibge") or "").strip()
+            if cod:
+                presentes.add(cod)
+    return codigos_esperados.issubset(presentes)
+
+
 def dividir_em_lotes(lista, tamanho):
     for i in range(0, len(lista), tamanho):
         yield lista[i : i + tamanho]
@@ -312,10 +325,9 @@ def main():
     agora_br_str = agora_br.strftime("%d/%m/%Y %H:%M")
     hoje = agora_br.date()
 
-    # Carrega municípios de todos os estados configurados
     dados_estados = {}
     todos_municipios = []
-    falta_previsao = False
+    falta_previsao_ou_cidade = False
 
     for uf in ESTADOS:
         paths = caminhos_estado(uf)
@@ -323,21 +335,23 @@ def main():
             print(f"[PULANDO {uf.upper()}] Arquivo não encontrado: {paths['municipios']}", flush=True)
             continue
         muns = carregar_municipios(paths["municipios"], uf)
+        codigos_esperados = {m["codigo_ibge"] for m in muns}
         dados_estados[uf] = {
             "paths": paths,
             "municipios": muns,
             "map": {m["codigo_ibge"]: m["nome"] for m in muns},
         }
         todos_municipios.extend(muns)
-        if not os.path.exists(paths["previsao"]):
-            falta_previsao = True
+        if not previsao_tem_todos_municipios(paths["previsao"], codigos_esperados):
+            print(f"[{uf.upper()}] Falta previsão ou entraram municípios/distritos novos -> forçando modo completo!", flush=True)
+            falta_previsao_ou_cidade = True
 
     # Sempre atualiza o Tempo Agora de todos os estados (roda de 1 em 1h)
     for uf, info in dados_estados.items():
         atualizar_clima_atual(uf, info["municipios"], info["paths"]["atual"], agora_br_str)
 
-    # Modo completo às 00h, 06h, 12h e 18h BRT (ou se algum estado ainda não tiver previsao_14dias.csv)
-    rodar_completo = (agora_br.hour in {0, 6, 12, 18}) or falta_previsao
+    # Modo completo às 00h, 06h, 12h e 18h BRT, ou se faltar previsão/distrito novo
+    rodar_completo = (agora_br.hour in {0, 6, 12, 18}) or falta_previsao_ou_cidade
     if not rodar_completo:
         print(f"[MODO RÁPIDO] Hora {agora_br.hour:02d}h BRT: apenas Tempo Agora atualizado.", flush=True)
         return

@@ -12,8 +12,8 @@ URL_ARCHIVE = "https://archive-api.open-meteo.com/v1/archive"
 ANO_INICIAL = 2026
 ANO_FINAL = 2000
 TAMANHO_LOTE = 20
-PAUSA_ENTRE_LOTES = 2.0
-PAUSA_ENTRE_ANOS = 1.5
+PAUSA_ENTRE_LOTES = 4.0
+PAUSA_ENTRE_ANOS = 2.0
 MAX_TENTATIVAS = 6
 
 NOMES_ESTADOS = {
@@ -93,13 +93,12 @@ def requisitar_lote(lote, start_date: str, end_date: str):
         try:
             resp = requests.get(URL_ARCHIVE, params=params, timeout=60)
             if resp.status_code == 429:
-                espera = 15 * tentativa
+                espera = 20 * tentativa
                 print(f"    [429] Limite da API. Aguardando {espera}s (tentativa {tentativa}/{MAX_TENTATIVAS})...")
                 time.sleep(espera)
                 continue
             resp.raise_for_status()
             dados = resp.json()
-            # Quando o lote tem só 1 município, a API retorna dict em vez de list
             return dados if isinstance(dados, list) else [dados]
         except Exception as e:
             espera = 5 * tentativa
@@ -126,24 +125,35 @@ def baixar_ano(sigla: str, nome_estado: str, municipios, ano: int, pasta_histori
     start_str = inicio.isoformat()
     end_str = fim.isoformat()
     total_mun = len(municipios)
-    linhas_salvas = 0
+    total_lotes = (total_mun + TAMANHO_LOTE - 1) // TAMANHO_LOTE
 
-    # Grava em arquivo temporário e só renomeia quando terminar tudo sem erro
-    arquivo_tmp = arquivo_saida.with_suffix(".gz.tmp")
+    pasta_tmp = pasta_historico / "tmp"
+    pasta_tmp.mkdir(parents=True, exist_ok=True)
 
     print(f"\n[{sigla.upper()} {ano}] Baixando {start_str} até {end_str} ({total_mun} municípios)...")
-    try:
-        with gzip.open(arquivo_tmp, mode="wt", newline="", encoding="utf-8") as f:
-            escritor = csv.writer(f)
-            escritor.writerow(COLUNAS_SAIDA)
 
-            for i in range(0, total_mun, TAMANHO_LOTE):
-                lote = municipios[i : i + TAMANHO_LOTE]
-                lote_num = (i // TAMANHO_LOTE) + 1
-                total_lotes = (total_mun + TAMANHO_LOTE - 1) // TAMANHO_LOTE
-                print(f"  Lote {lote_num}/{total_lotes} ({len(lote)} municípios)...")
+    arquivos_lotes = []
+    for idx_lote in range(total_lotes):
+        lote_num = idx_lote + 1
+        i = idx_lote * TAMANHO_LOTE
+        lote = municipios[i : i + TAMANHO_LOTE]
+        arq_lote = pasta_tmp / f"{ano}_lote_{lote_num:02d}.csv.gz"
+        arquivos_lotes.append(arq_lote)
 
-                respostas = requisitar_lote(lote, start_str, end_str)
+        # Checkpoint: se esse lote já foi salvo antes, pula sem gastar API!
+        if arq_lote.exists() and arq_lote.stat().st_size > 0:
+            print(f"  Lote {lote_num}/{total_lotes} já salvo. Pulando...")
+            continue
+
+        print(f"  Lote {lote_num}/{total_lotes} ({len(lote)} municípios)...")
+        respostas = requisitar_lote(lote, start_str, end_str)
+
+        arq_lote_tmp = arq_lote.with_suffix(".gz.tmp")
+        linhas_lote = 0
+        try:
+            with gzip.open(arq_lote_tmp, mode="wt", newline="", encoding="utf-8") as f:
+                escritor = csv.writer(f)
+                escritor.writerow(COLUNAS_SAIDA)
 
                 for mun, item in zip(lote, respostas):
                     daily = item.get("daily", {})
@@ -156,19 +166,42 @@ def baixar_ano(sigla: str, nome_estado: str, municipios, ano: int, pasta_histori
                             for lst in listas_vars
                         ]
                         escritor.writerow([mun["codigo_ibge"], mun["municipio"], data_str] + valores)
-                        linhas_salvas += 1
+                        linhas_lote += 1
 
-                if i + TAMANHO_LOTE < total_mun:
-                    time.sleep(PAUSA_ENTRE_LOTES)
+            arq_lote_tmp.replace(arq_lote)
+            print(f"    -> Lote {lote_num}/{total_lotes} salvo ({linhas_lote:,} linhas).")
+        except Exception:
+            if arq_lote_tmp.exists():
+                arq_lote_tmp.unlink()
+            raise
 
-        arquivo_tmp.replace(arquivo_saida)
-        tamanho_kb = arquivo_saida.stat().st_size / 1024
-        print(f"[{sigla.upper()} {ano}] OK! {linhas_salvas:,} linhas salvas em {arquivo_saida.name} ({tamanho_kb:.1f} KB)")
+        if lote_num < total_lotes:
+            time.sleep(PAUSA_ENTRE_LOTES)
 
-    except Exception:
-        if arquivo_tmp.exists():
-            arquivo_tmp.unlink()
-        raise
+    # Todos os lotes concluídos: junta tudo no arquivo final do ano
+    arquivo_tmp = arquivo_saida.with_suffix(".gz.tmp")
+    linhas_salvas = 0
+    with gzip.open(arquivo_tmp, mode="wt", newline="", encoding="utf-8") as f_out:
+        escritor = csv.writer(f_out)
+        escritor.writerow(COLUNAS_SAIDA)
+
+        for arq_lote in arquivos_lotes:
+            with gzip.open(arq_lote, mode="rt", encoding="utf-8", newline="") as f_in:
+                leitor = csv.reader(f_in)
+                next(leitor, None)  # pula cabeçalho do lote
+                for linha in leitor:
+                    escritor.writerow(linha)
+                    linhas_salvas += 1
+
+    arquivo_tmp.replace(arquivo_saida)
+
+    # Remove os lotes temporários daquele ano após consolidar
+    for arq_lote in arquivos_lotes:
+        if arq_lote.exists():
+            arq_lote.unlink()
+
+    tamanho_kb = arquivo_saida.stat().st_size / 1024
+    print(f"[{sigla.upper()} {ano}] OK! {linhas_salvas:,} linhas salvas em {arquivo_saida.name} ({tamanho_kb:.1f} KB)")
 
 
 def main():
@@ -191,7 +224,6 @@ def main():
     municipios = carregar_municipios(arquivo_mun)
     print(f"=== ClimaTech Brasil | {sigla.upper()} ({len(municipios)} municípios) | {ANO_INICIAL} -> {ANO_FINAL} ===")
 
-    # Ordem decrescente: 2026, 2025, 2024 ... 2000
     for ano in range(ANO_INICIAL, ANO_FINAL - 1, -1):
         baixar_ano(sigla, nome_estado, municipios, ano, pasta_historico)
         if ano > ANO_FINAL:
