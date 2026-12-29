@@ -1,5 +1,6 @@
 import glob
 import os
+from datetime import datetime, timedelta, timezone
 import requests
 import pandas as pd
 import plotly.graph_objects as go
@@ -38,40 +39,52 @@ st.markdown(
     .now-card {
         background: linear-gradient(135deg, #132238 0%, #161b22 100%);
         border: 1px solid #284264;
-        border-radius: 12px;
+        border-radius: 14px;
         padding: 16px 20px;
         margin: 10px 0 18px 0;
         display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+    .now-row-top {
+        display: flex;
         flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
+        align-items: baseline;
         gap: 14px;
     }
-    .now-main {
-        display: flex;
-        align-items: baseline;
-        gap: 12px;
-    }
     .now-temp {
-        font-size: 2.3rem;
+        font-size: 2.35rem;
         font-weight: 800;
         color: #f8fafc;
-        line-height: 1;
+        line-height: 1.05;
+    }
+    .now-feels {
+        font-size: 0.98rem;
+        color: #e2e8f0;
+        font-weight: 500;
+    }
+    .now-feels strong {
+        color: #f8fafc;
+        font-weight: 700;
     }
     .now-cond {
-        font-size: 1.05rem;
+        font-size: 1.06rem;
         color: #93c5fd;
         font-weight: 600;
+        margin-top: 2px;
     }
-    .now-meta {
-        font-size: 0.88rem;
+    .now-line {
+        font-size: 0.92rem;
         color: #cbd5e1;
-        line-height: 1.5;
+        line-height: 1.45;
+    }
+    .now-line strong {
+        color: #f8fafc;
     }
     .now-source {
         font-size: 0.74rem;
         color: #94a3b8;
-        margin-top: 2px;
+        margin-top: 4px;
     }
     .kpi-card {
         background-color: #161b22;
@@ -126,33 +139,50 @@ MESES_PT = {
     9: "Setembro", 10: "Outubro", 11: "Novembro", 12: "Dezembro",
 }
 
-MAPA_WMO = {
-    0: "☀️ Céu limpo",
-    1: "🌤️ Poucas nuvens",
-    2: "⛅ Parcialmente nublado",
-    3: "☁️ Nublado",
-    45: "🌫️ Neblina",
-    48: "🌫️ Neblina intensa",
-    51: "🌦️ Garoa leve",
-    53: "🌦️ Garoa moderada",
-    55: "🌧️ Garoa forte",
-    61: "🌧️ Chuva leve",
-    63: "🌧️ Chuva moderada",
-    65: "🌧️ Chuva forte",
-    80: "🌦️ Pancadas leves",
-    81: "🌧️ Pancadas moderadas",
-    82: "⛈️ Pancadas fortes",
-    95: "⛈️ Trovoada",
-    96: "⛈️ Trovoada com granizo",
-    99: "⛈️ Temporal com granizo",
-}
 
+def descrever_wmo(codigo, is_day=None) -> str:
+    # Se a API não informar is_day, usa o horário de Brasília (6h–18h = dia)
+    if is_day is None or pd.isna(is_day):
+        hora_br = datetime.now(timezone(timedelta(hours=-3))).hour
+        dia = 6 <= hora_br < 18
+    else:
+        dia = int(is_day) == 1
 
-def descrever_wmo(codigo) -> str:
     try:
-        return MAPA_WMO.get(int(codigo), "🌤️ Tempo variável")
+        c = int(codigo)
     except (TypeError, ValueError):
-        return "🌤️ Tempo variável"
+        return "🌤️ Tempo variável" if dia else "🌙 Tempo variável"
+
+    if c == 0:
+        return "☀️ Céu limpo" if dia else "🌙 Céu limpo"
+    if c == 1:
+        return "🌤️ Poucas nuvens" if dia else "🌙 Poucas nuvens"
+    if c == 2:
+        return "⛅ Parcialmente nublado" if dia else "☁️🌙 Parcialmente nublado"
+    if c == 3:
+        return "☁️ Nublado"
+    if c == 45:
+        return "🌫️ Neblina"
+    if c == 48:
+        return "🌫️ Neblina densa"
+    if c in (51, 53, 55):
+        return "🌦️ Pancadas de chuva na região" if dia else "🌧️ Pancadas de chuva na região"
+    if c in (61, 63):
+        return "🌧️ Chuva"
+    if c == 65:
+        return "🌧️ Chuva forte"
+    if c == 80:
+        return "🌦️ Chuva isolada" if dia else "🌧️ Chuva isolada"
+    if c == 81:
+        return "🌦️ Pancadas de chuva na região" if dia else "🌧️ Pancadas de chuva na região"
+    if c == 82:
+        return "⛈️ Chuva forte"
+    if c == 95:
+        return "⛈️ Tempestades isoladas com raios e trovões"
+    if c in (96, 99):
+        return "⛈️⚡ Tempestade com potencial de granizo"
+
+    return "🌤️ Tempo variável" if dia else "🌙 Tempo variável"
 
 
 def pasta_estado(uf: str) -> str:
@@ -226,7 +256,6 @@ def carregar_clima_atual_local(uf: str):
 
 @st.cache_data(ttl=300)
 def carregar_previsao_local(uf: str):
-    # Prioriza o arquivo novo de 14 dias; usa o antigo de 7 como fallback se necessário
     caminho_14 = f"{pasta_estado(uf)}/previsao_14dias.csv"
     if os.path.exists(caminho_14):
         return pd.read_csv(caminho_14), 14
@@ -242,7 +271,7 @@ def buscar_clima_atual_ao_vivo(lat: float, lon: float):
     params = {
         "latitude": lat,
         "longitude": lon,
-        "current": "temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,weather_code,wind_speed_10m",
+        "current": "temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,weather_code,wind_speed_10m,is_day",
         "hourly": "precipitation_probability",
         "forecast_hours": 1,
         "daily": "temperature_2m_max,temperature_2m_min",
@@ -267,6 +296,7 @@ def buscar_clima_atual_ao_vivo(lat: float, lon: float):
         "prob": prob,
         "wmo": cur.get("weather_code"),
         "vento": cur.get("wind_speed_10m"),
+        "is_day": cur.get("is_day"),
         "origem": "ao vivo (Open-Meteo)",
     }
 
@@ -301,6 +331,7 @@ def obter_tempo_agora(uf: str, info_cidade):
             "prob": row.get("precipitation_probability"),
             "wmo": row.get("weather_code"),
             "vento": row.get("wind_speed_10m"),
+            "is_day": row.get("is_day") if "is_day" in row else None,
             "origem": f"atualizado pelo robô em {row.get('atualizado_em', '')}",
         }
 
@@ -387,28 +418,51 @@ st.caption(
     "e precipitação usando a fonte de maior acumulado anual (**CPTEC/INPE MERGE** ou **Open-Meteo**)."
 )
 
-# Card Tempo Agora (ao vivo com fallback automático para o robô)
+# Card Tempo Agora (layout vertical mobile-first com dia/noite)
 agora = obter_tempo_agora(uf_sel, info_cidade)
 if agora and pd.notna(agora.get("temp")):
-    prob_txt = f" · 🌧️ Chance chuva: <strong>{float(agora['prob']):.0f}%</strong>" if pd.notna(agora.get("prob")) else ""
+    condicao = descrever_wmo(agora.get("wmo"), agora.get("is_day"))
+    sens_txt = (
+        f"🌡️ Sensação térmica: <strong>{float(agora['sensacao']):.1f} °C</strong>"
+        if pd.notna(agora.get("sensacao"))
+        else ""
+    )
     max_min_txt = ""
     if pd.notna(agora.get("t_max")) and pd.notna(agora.get("t_min")):
-        max_min_txt = f" · ↑ <strong>{float(agora['t_max']):.1f} °C</strong> / ↓ <strong>{float(agora['t_min']):.1f} °C</strong>"
+        max_min_txt = (
+            f"↑ Máx: <strong>{float(agora['t_max']):.1f} °C</strong> · "
+            f"↓ Mín: <strong>{float(agora['t_min']):.1f} °C</strong>"
+        )
+    umid_txt = (
+        f"💧 Umidade: <strong>{float(agora['umidade']):.0f}%</strong>"
+        if pd.notna(agora.get("umidade"))
+        else ""
+    )
+    partes_linha4 = []
+    if pd.notna(agora.get("prob")):
+        partes_linha4.append(f"🌧️ Chance de chuva: <strong>{float(agora['prob']):.0f}%</strong>")
+    if pd.notna(agora.get("vento")):
+        partes_linha4.append(f"💨 Vento: <strong>{float(agora['vento']):.1f} km/h</strong>")
+    linha4_txt = " · ".join(partes_linha4)
+
+    linhas_extra = ""
+    if max_min_txt:
+        linhas_extra += f'<div class="now-line">{max_min_txt}</div>'
+    if umid_txt:
+        linhas_extra += f'<div class="now-line">{umid_txt}</div>'
+    if linha4_txt:
+        linhas_extra += f'<div class="now-line">{linha4_txt}</div>'
+
     st.markdown(
         f"""
         <div class="now-card">
-          <div>
-            <div class="now-main">
-              <span class="now-temp">{float(agora['temp']):.1f} °C</span>
-              <span class="now-cond">{descrever_wmo(agora.get('wmo'))}</span>
-            </div>
-            <div class="now-source">Tempo agora em {cidade_sel} ({uf_sel}) · {agora['origem']}</div>
+          <div class="now-row-top">
+            <span class="now-temp">{float(agora['temp']):.1f} °C</span>
+            <span class="now-feels">{sens_txt}</span>
           </div>
-          <div class="now-meta">
-            🌡️ Sensação: <strong>{float(agora['sensacao']):.1f} °C</strong>{max_min_txt} ·
-            💧 Umidade: <strong>{float(agora['umidade']):.0f}%</strong> ·
-            💨 Vento: <strong>{float(agora['vento']):.1f} km/h</strong>{prob_txt}
-          </div>
+          <div class="now-cond">{condicao}</div>
+          {linhas_extra}
+          <div class="now-source">Tempo agora em {cidade_sel} ({uf_sel}) · {agora['origem']}</div>
         </div>
         """,
         unsafe_allow_html=True,
