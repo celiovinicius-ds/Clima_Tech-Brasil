@@ -164,7 +164,6 @@ def carregar_municipios(uf: str) -> pd.DataFrame:
     prefixo = ESTADOS_CONFIG[uf]["prefixo"]
     caminho = f"{pasta_estado(uf)}/municipios_{prefixo}.csv"
     df = pd.read_csv(caminho)
-    # Normaliza para 'nome' tanto no CSV antigo (GO) quanto no novo padrão (TO+)
     if "municipio" in df.columns and "nome" not in df.columns:
         df["nome"] = df["municipio"]
     return df
@@ -227,10 +226,14 @@ def carregar_clima_atual_local(uf: str):
 
 @st.cache_data(ttl=300)
 def carregar_previsao_local(uf: str):
-    caminho = f"{pasta_estado(uf)}/previsao_7dias.csv"
-    if not os.path.exists(caminho):
-        return None
-    return pd.read_csv(caminho)
+    # Prioriza o arquivo novo de 14 dias; usa o antigo de 7 como fallback se necessário
+    caminho_14 = f"{pasta_estado(uf)}/previsao_14dias.csv"
+    if os.path.exists(caminho_14):
+        return pd.read_csv(caminho_14), 14
+    caminho_7 = f"{pasta_estado(uf)}/previsao_7dias.csv"
+    if os.path.exists(caminho_7):
+        return pd.read_csv(caminho_7), 7
+    return None, 0
 
 
 @st.cache_data(ttl=600)
@@ -281,7 +284,7 @@ def obter_tempo_agora(uf: str, info_cidade):
         row = linhas.iloc[0]
 
         t_max, t_min = None, None
-        df_prev = carregar_previsao_local(uf)
+        df_prev, _ = carregar_previsao_local(uf)
         if df_prev is not None:
             p_cid = df_prev[df_prev["codigo_ibge"] == info_cidade["codigo_ibge"]].sort_values("data")
             if not p_cid.empty:
@@ -303,13 +306,13 @@ def obter_tempo_agora(uf: str, info_cidade):
 
 
 @st.cache_data(ttl=3600)
-def buscar_previsao_7dias(lat: float, lon: float) -> pd.DataFrame:
+def buscar_previsao_14dias(lat: float, lon: float) -> pd.DataFrame:
     url = "https://api.open-meteo.com/v1/forecast"
     params = {
         "latitude": lat,
         "longitude": lon,
         "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max",
-        "forecast_days": 7,
+        "forecast_days": 14,
         "timezone": "America/Sao_Paulo",
     }
     r = requests.get(url, params=params, timeout=20)
@@ -354,6 +357,13 @@ if len(cidades_no_ano) < len(municipios):
 
 info_cidade = municipios[municipios["nome"] == cidade_sel].iloc[0]
 df_cid = df_ano[df_ano["codigo_ibge"] == info_cidade["codigo_ibge"]].sort_values("data").copy()
+
+# Remove dias ainda não publicados pelo ERA5 (onde todas as temperaturas vieram None/NaN)
+df_cid = df_cid.dropna(subset=["temperature_2m_max", "temperature_2m_min", "temperature_2m_mean"], how="all")
+
+if df_cid.empty:
+    st.warning(f"Não há dados válidos para {cidade_sel} em {ano_sel}.")
+    st.stop()
 
 chuva_merge_ano = df_cid["precipitation_sum"].sum()
 tem_om = "rain_sum" in df_cid.columns and df_cid["rain_sum"].notna().any()
@@ -461,7 +471,7 @@ tab1, tab2, tab3, tab4 = st.tabs([
     "📈 Temperaturas",
     "🌧️ Precipitação Diária",
     "💨 Vento & Radiação",
-    "🔮 Previsão 7 Dias",
+    "🔮 Previsão 14 Dias",
 ])
 
 with tab1:
@@ -529,8 +539,8 @@ with tab4:
         "Chance Chuva (%)": st.column_config.NumberColumn(format="%.0f%%"),
         "Vento Máx (km/h)": st.column_config.NumberColumn(format="%.1f"),
     }
-    df_prev_local = carregar_previsao_local(uf_sel)
-    if df_prev_local is not None:
+    df_prev_local, qtd_dias_local = carregar_previsao_local(uf_sel)
+    if df_prev_local is not None and qtd_dias_local >= 14:
         df_prev_cid = df_prev_local[df_prev_local["codigo_ibge"] == info_cidade["codigo_ibge"]].copy()
         if not df_prev_cid.empty:
             atualizado_em = df_prev_cid["atualizado_em"].iloc[0] if "atualizado_em" in df_prev_cid.columns else ""
@@ -542,14 +552,15 @@ with tab4:
             ]].copy()
             tabela_prev.columns = ["Data", "Máx (°C)", "Mín (°C)", "Chuva (mm)", "Chance Chuva (%)", "Vento Máx (km/h)"]
             if atualizado_em:
-                st.caption(f"🤖 Previsão atualizada automaticamente pelo robô em: **{atualizado_em}** (horário de Brasília)")
+                st.caption(f"🤖 Previsão de 14 dias atualizada pelo robô em: **{atualizado_em}** (horário de Brasília)")
             st.dataframe(tabela_prev, use_container_width=True, hide_index=True, column_config=config_prev)
         else:
             st.info("Previsão não encontrada para este município no arquivo local.")
     else:
         try:
-            df_prev = buscar_previsao_7dias(float(info_cidade["latitude"]), float(info_cidade["longitude"]))
+            df_prev = buscar_previsao_14dias(float(info_cidade["latitude"]), float(info_cidade["longitude"]))
             df_prev.columns = ["Data", "Máx (°C)", "Mín (°C)", "Chuva (mm)", "Chance Chuva (%)", "Vento Máx (km/h)"]
+            st.caption("🌐 Previsão de 14 dias carregada ao vivo (Open-Meteo).")
             st.dataframe(df_prev, use_container_width=True, hide_index=True, column_config=config_prev)
         except Exception as erro:
             st.error(f"Não foi possível carregar a previsão ao vivo: {erro}")
