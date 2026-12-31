@@ -20,14 +20,31 @@ ESTADOS_CONFIG = {
         "prefixo": "goias",
         "capital": "Goiânia",
         "total_municipios": 246,
+        "codigo_uf": 52,
+        "center": {"lat": -16.0, "lon": -49.6},
+        "zoom": 5.6,
     },
     "TO": {
         "nome": "Tocantins",
         "prefixo": "tocantins",
         "capital": "Palmas",
         "total_municipios": 139,
+        "codigo_uf": 17,
+        "center": {"lat": -10.1, "lon": -48.3},
+        "zoom": 5.3,
     },
 }
+
+# Paleta estilo meteorologia de TV (seco -> moderado -> chuvoso -> extremo)
+ESCALA_CHUVA_JN = [
+    [0.00, "#fef08a"],
+    [0.15, "#86efac"],
+    [0.32, "#22c55e"],
+    [0.50, "#06b6d4"],
+    [0.68, "#2563eb"],
+    [0.84, "#7c3aed"],
+    [1.00, "#ec4899"],
+]
 
 st.markdown(
     """
@@ -198,6 +215,17 @@ def carregar_municipios(uf: str) -> pd.DataFrame:
     return df
 
 
+@st.cache_data(ttl=86400)
+def carregar_geojson_estado(codigo_uf: int) -> dict:
+    url = (
+        f"https://servicodados.ibge.gov.br/api/v3/malhas/estados/{codigo_uf}"
+        "?formato=application/vnd.geo+json&qualidade=minima&intrarregiao=municipio"
+    )
+    r = requests.get(url, timeout=30)
+    r.raise_for_status()
+    return r.json()
+
+
 def formatar_titulo_filtros(cfg: dict, total_cadastrados: int) -> str:
     oficiais = cfg["total_municipios"]
     extras = max(0, total_cadastrados - oficiais)
@@ -360,6 +388,52 @@ def buscar_previsao_14dias(lat: float, lon: float) -> pd.DataFrame:
     df_p = pd.DataFrame(r.json()["daily"])
     df_p["time"] = pd.to_datetime(df_p["time"]).dt.strftime("%d/%m/%Y")
     return df_p
+
+
+def agregar_chuva_mapa(df_ano: pd.DataFrame, municipios: pd.DataFrame, modo_chuva: str, mes_mapa: int) -> pd.DataFrame:
+    df_f = df_ano if mes_mapa == 0 else df_ano[df_ano["mes"] == mes_mapa]
+    df_f = df_f.copy()
+    df_f["cod_str"] = df_f["codigo_ibge"].astype(str).str.strip().str.split(".").str[0]
+
+    tem_om = "rain_sum" in df_f.columns and df_f["rain_sum"].notna().any()
+    df_f["p_merge"] = pd.to_numeric(df_f["precipitation_sum"], errors="coerce").fillna(0.0)
+    df_f["p_om"] = (
+        pd.to_numeric(df_f["rain_sum"], errors="coerce").fillna(df_f["p_merge"])
+        if tem_om
+        else df_f["p_merge"]
+    )
+
+    if modo_chuva == "Open-Meteo" and tem_om:
+        df_f["chuva_sel"] = df_f["p_om"]
+        df_f["fonte_sel"] = "Open-Meteo"
+    elif modo_chuva == "INPE/MERGE":
+        df_f["chuva_sel"] = df_f["p_merge"]
+        df_f["fonte_sel"] = "INPE/MERGE"
+    else:
+        somas = df_f.groupby("cod_str", as_index=False).agg(
+            soma_m=("p_merge", "sum"),
+            soma_o=("p_om", "sum"),
+        )
+        usar_om = set(somas.loc[somas["soma_o"] > somas["soma_m"], "cod_str"]) if tem_om else set()
+        mask_om = df_f["cod_str"].isin(usar_om)
+        df_f["chuva_sel"] = df_f["p_merge"]
+        df_f.loc[mask_om, "chuva_sel"] = df_f.loc[mask_om, "p_om"]
+        df_f["fonte_sel"] = "INPE/MERGE"
+        df_f.loc[mask_om, "fonte_sel"] = "Open-Meteo"
+
+    agg = df_f.groupby("cod_str", as_index=False).agg(
+        acumulado=("chuva_sel", "sum"),
+        maior_diaria=("chuva_sel", "max"),
+        dias_chuva=("chuva_sel", lambda s: int((s >= 1.0).sum())),
+        fonte=("fonte_sel", "first"),
+    )
+
+    mun = municipios.copy()
+    mun["cod_str"] = mun["codigo_ibge"].astype(str).str.strip().str.split(".").str[0]
+    res = agg.merge(mun[["cod_str", "nome", "latitude", "longitude"]], on="cod_str", how="left")
+    res["eh_distrito"] = res["cod_str"].str.len() > 7
+    res["tipo"] = res["eh_distrito"].map({True: "Distrito", False: "Município"})
+    return res
 
 
 # --- Sidebar: seletor de Estado (ClimaTech Brasil) ---
@@ -548,11 +622,12 @@ with c4:
 
 st.divider()
 
-tab1, tab2, tab3, tab4 = st.tabs([
+tab1, tab2, tab3, tab4, tab5 = st.tabs([
     "📈 Temperaturas",
     "🌧️ Precipitação Diária",
     "💨 Vento & Radiação",
     "🔮 Previsão 14 Dias",
+    "🗺️ Mapa de Chuvas",
 ])
 
 with tab1:
@@ -645,6 +720,175 @@ with tab4:
             st.dataframe(df_prev, use_container_width=True, hide_index=True, column_config=config_prev)
         except Exception as erro:
             st.error(f"Não foi possível carregar a previsão ao vivo: {erro}")
+
+with tab5:
+    meses_mapa_disp = [0] + sorted(df_ano["mes"].unique())
+    col_m1, col_m2 = st.columns([2, 1])
+    with col_m1:
+        mes_mapa = st.selectbox(
+            "Período do mapa",
+            meses_mapa_disp,
+            index=0,
+            format_func=lambda m: f"Acumulado Anual ({ano_sel})" if m == 0 else f"{MESES_PT[m]} de {ano_sel}",
+            key="periodo_mapa_chuva",
+        )
+    with col_m2:
+        st.write("")
+        mostrar_distritos = st.checkbox("Mostrar distritos no mapa", value=True, key="chk_distritos_mapa")
+
+    titulo_periodo = f"Ano {ano_sel}" if mes_mapa == 0 else f"{MESES_PT[mes_mapa]}/{ano_sel}"
+    df_mapa = agregar_chuva_mapa(df_ano, municipios, modo_chuva, mes_mapa)
+    df_muns = df_mapa[~df_mapa["eh_distrito"]].copy()
+    df_dists = df_mapa[df_mapa["eh_distrito"]].copy()
+
+    z_min = float(df_mapa["acumulado"].min()) if not df_mapa.empty else 0.0
+    z_max = float(df_mapa["acumulado"].max()) if not df_mapa.empty else 1.0
+    if z_max <= z_min:
+        z_max = z_min + 1.0
+
+    # Compatibilidade automática: Plotly 6.x (Choroplethmap/Scattermap) e 5.x (Choroplethmapbox/Scattermapbox)
+    usa_map_novo = hasattr(go, "Choroplethmap")
+    ChoroplethCls = go.Choroplethmap if usa_map_novo else go.Choroplethmapbox
+    ScatterCls = go.Scattermap if usa_map_novo else go.Scattermapbox
+    layout_mapa_key = "map" if usa_map_novo else "mapbox"
+
+    try:
+        geojson_uf = carregar_geojson_estado(cfg["codigo_uf"])
+
+        fig_mapa = go.Figure()
+
+        # Camada 1: polígonos oficiais dos municípios (estilo Jornal Nacional)
+        fig_mapa.add_trace(ChoroplethCls(
+            geojson=geojson_uf,
+            locations=df_muns["cod_str"],
+            featureidkey="properties.codarea",
+            z=df_muns["acumulado"],
+            zmin=z_min,
+            zmax=z_max,
+            colorscale=ESCALA_CHUVA_JN,
+            marker=dict(
+                opacity=0.82,
+                line=dict(width=0.6, color="rgba(15, 23, 42, 0.7)"),
+            ),
+            colorbar=dict(
+                title="Chuva (mm)",
+                thickness=14,
+                len=0.75,
+                bgcolor="rgba(14, 17, 23, 0.65)",
+            ),
+            customdata=df_muns[["nome", "maior_diaria", "dias_chuva", "fonte"]].values,
+            hovertemplate=(
+                "<b>%{customdata[0]}</b><br>"
+                "Acumulado: <b>%{z:.1f} mm</b><br>"
+                "Maior chuva diária: %{customdata[1]:.1f} mm<br>"
+                "Dias com chuva (≥1 mm): %{customdata[2]}<br>"
+                "Fonte: %{customdata[3]}"
+                "<extra></extra>"
+            ),
+            name="Municípios",
+        ))
+
+        # Camada 2: distritos como pontos sobrepostos na mesma escala de cor
+        if mostrar_distritos and not df_dists.empty:
+            fig_mapa.add_trace(ScatterCls(
+                lat=df_dists["latitude"],
+                lon=df_dists["longitude"],
+                mode="markers",
+                marker=dict(
+                    size=9,
+                    color=df_dists["acumulado"],
+                    colorscale=ESCALA_CHUVA_JN,
+                    cmin=z_min,
+                    cmax=z_max,
+                    showscale=False,
+                    opacity=0.95,
+                ),
+                customdata=df_dists[["nome", "acumulado", "maior_diaria", "dias_chuva", "fonte"]].values,
+                hovertemplate=(
+                    "<b>%{customdata[0]}</b> (Distrito)<br>"
+                    "Acumulado: <b>%{customdata[1]:.1f} mm</b><br>"
+                    "Maior chuva diária: %{customdata[2]:.1f} mm<br>"
+                    "Dias com chuva (≥1 mm): %{customdata[3]}<br>"
+                    "Fonte: %{customdata[4]}"
+                    "<extra></extra>"
+                ),
+                name="Distritos",
+            ))
+
+        # Destaque sutil na localidade selecionada na barra lateral
+        cod_sel_str = str(info_cidade["codigo_ibge"]).strip().split(".")[0]
+        sel_row = df_mapa[df_mapa["cod_str"] == cod_sel_str]
+        if not sel_row.empty:
+            sr = sel_row.iloc[0]
+            fig_mapa.add_trace(ScatterCls(
+                lat=[float(sr["latitude"])],
+                lon=[float(sr["longitude"])],
+                mode="markers",
+                marker=dict(size=14, color="#ffffff", opacity=0.9),
+                hoverinfo="skip",
+                showlegend=False,
+            ))
+            fig_mapa.add_trace(ScatterCls(
+                lat=[float(sr["latitude"])],
+                lon=[float(sr["longitude"])],
+                mode="markers",
+                marker=dict(size=8, color="#0e1117", opacity=1.0),
+                customdata=[[sr["nome"], sr["tipo"], sr["acumulado"]]],
+                hovertemplate="<b>📍 %{customdata[0]}</b> (%{customdata[1]})<br>Acumulado: <b>%{customdata[2]:.1f} mm</b><extra></extra>",
+                showlegend=False,
+            ))
+
+        fig_mapa.update_layout(
+            title=f"Mapa de Chuva Acumulada — {cfg['nome']} ({titulo_periodo}) · {modo_chuva}",
+            **{
+                layout_mapa_key: dict(
+                    style="carto-darkmatter",
+                    center=cfg["center"],
+                    zoom=cfg["zoom"],
+                )
+            },
+            template="plotly_dark",
+            paper_bgcolor="#0e1117",
+            height=600,
+            margin=dict(l=0, r=0, t=48, b=0),
+            showlegend=False,
+        )
+        st.plotly_chart(fig_mapa, use_container_width=True)
+        st.caption(
+            "💡 Use o scroll do mouse (ou pinça no celular) para dar zoom em qualquer cidade ou distrito. "
+            "O marcador branco indica a localidade selecionada na barra lateral."
+        )
+
+        # Ranking Top 5 mais chuvosos e Top 5 mais secos
+        col_top1, col_top2 = st.columns(2)
+        with col_top1:
+            st.markdown(f"**⛈️ Top 5 mais chuvosos ({titulo_periodo})**")
+            top_mais = df_mapa.sort_values("acumulado", ascending=False).head(5)[["nome", "tipo", "acumulado", "maior_diaria"]].copy()
+            top_mais.columns = ["Localidade", "Tipo", "Acumulado (mm)", "Máx Diária (mm)"]
+            st.dataframe(
+                top_mais,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "Acumulado (mm)": st.column_config.NumberColumn(format="%.1f"),
+                    "Máx Diária (mm)": st.column_config.NumberColumn(format="%.1f"),
+                },
+            )
+        with col_top2:
+            st.markdown(f"**☀️ Top 5 mais secos ({titulo_periodo})**")
+            top_menos = df_mapa.sort_values("acumulado", ascending=True).head(5)[["nome", "tipo", "acumulado", "maior_diaria"]].copy()
+            top_menos.columns = ["Localidade", "Tipo", "Acumulado (mm)", "Máx Diária (mm)"]
+            st.dataframe(
+                top_menos,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "Acumulado (mm)": st.column_config.NumberColumn(format="%.1f"),
+                    "Máx Diária (mm)": st.column_config.NumberColumn(format="%.1f"),
+                },
+            )
+    except Exception as erro:
+        st.warning(f"Não foi possível carregar a malha de municípios do IBGE agora: {erro}")
 
 st.divider()
 
