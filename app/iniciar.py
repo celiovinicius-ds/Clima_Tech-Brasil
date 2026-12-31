@@ -5,6 +5,7 @@ import requests
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 
 st.set_page_config(
     page_title="ClimaTech Brasil — Painel Climático",
@@ -58,7 +59,7 @@ st.markdown(
         border: 1px solid #284264;
         border-radius: 14px;
         padding: 16px 20px;
-        margin: 10px 0 18px 0;
+        margin: 10px 0 8px 0;
         display: flex;
         flex-direction: column;
         gap: 6px;
@@ -201,6 +202,32 @@ def descrever_wmo(codigo, is_day=None) -> str:
     return "🌤️ Tempo variável" if dia else "🌙 Tempo variável"
 
 
+def icone_wmo(codigo, is_day=1) -> str:
+    dia = int(is_day) == 1 if is_day is not None and pd.notna(is_day) else True
+    try:
+        c = int(codigo)
+    except (TypeError, ValueError):
+        return "🌤️" if dia else "🌙"
+
+    if c == 0:
+        return "☀️" if dia else "🌙"
+    if c == 1:
+        return "🌤️" if dia else "🌙"
+    if c == 2:
+        return "⛅" if dia else "☁️"
+    if c == 3:
+        return "☁️"
+    if c in (45, 48):
+        return "🌫️"
+    if c in (51, 53, 55, 80, 81):
+        return "🌦️" if dia else "🌧️"
+    if c in (61, 63, 65):
+        return "🌧️"
+    if c in (82, 95, 96, 99):
+        return "⛈️"
+    return "🌤️" if dia else "🌙"
+
+
 def pasta_estado(uf: str) -> str:
     return f"dados/{uf.lower()}"
 
@@ -336,6 +363,275 @@ def buscar_clima_atual_ao_vivo(lat: float, lon: float):
         "is_day": cur.get("is_day"),
         "origem": "ao vivo (Open-Meteo)",
     }
+
+
+@st.cache_data(ttl=600)
+def buscar_previsao_24h(lat: float, lon: float) -> dict:
+    url = "https://api.open-meteo.com/v1/forecast"
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "hourly": "temperature_2m,precipitation_probability,precipitation,weather_code,is_day",
+        "daily": "sunrise,sunset",
+        "forecast_days": 2,
+        "timezone": "America/Sao_Paulo",
+    }
+    r = requests.get(url, params=params, timeout=12)
+    r.raise_for_status()
+    return r.json()
+
+
+def montar_html_previsao_24h(dados: dict) -> str:
+    hourly = dados.get("hourly", {})
+    daily = dados.get("daily", {})
+    times = hourly.get("time", [])
+    temps = hourly.get("temperature_2m", [])
+    probs = hourly.get("precipitation_probability", [])
+    precs = hourly.get("precipitation", [])
+    wmos = hourly.get("weather_code", [])
+    is_days = hourly.get("is_day", [])
+
+    agora_br = datetime.now(timezone(timedelta(hours=-3))).replace(
+        minute=0, second=0, microsecond=0, tzinfo=None
+    )
+    fim_br = agora_br + timedelta(hours=23)
+
+    itens = []
+    for i, t_str in enumerate(times):
+        dt = datetime.fromisoformat(t_str)
+        if agora_br <= dt <= fim_br:
+            itens.append({
+                "dt": dt,
+                "tipo": "hora",
+                "label_hora": dt.strftime("%H:%M"),
+                "temp": float(temps[i]) if i < len(temps) and temps[i] is not None else None,
+                "prob": int(probs[i]) if i < len(probs) and probs[i] is not None else 0,
+                "prec": float(precs[i]) if i < len(precs) and precs[i] is not None else 0.0,
+                "wmo": wmos[i] if i < len(wmos) else None,
+                "is_day": is_days[i] if i < len(is_days) else 1,
+            })
+
+    if not itens:
+        return ""
+
+    # Insere Nascer-do-sol e Pôr-do-sol na posição cronológica exata
+    eventos_sol = []
+    for sr in daily.get("sunrise", []):
+        dt_sr = datetime.fromisoformat(sr)
+        if agora_br <= dt_sr <= fim_br:
+            eventos_sol.append({
+                "dt": dt_sr,
+                "tipo": "sol",
+                "label_hora": dt_sr.strftime("%H:%M"),
+                "icone": "🌅",
+                "texto": "Nascer",
+            })
+    for ss in daily.get("sunset", []):
+        dt_ss = datetime.fromisoformat(ss)
+        if agora_br <= dt_ss <= fim_br:
+            eventos_sol.append({
+                "dt": dt_ss,
+                "tipo": "sol",
+                "label_hora": dt_ss.strftime("%H:%M"),
+                "icone": "🌇",
+                "texto": "Pôr-do-sol",
+            })
+
+    linha_tempo = sorted(itens + eventos_sol, key=lambda x: x["dt"])
+
+    # Frase-resumo automática estilo app de celular
+    primeiras_12 = itens[:12]
+    temps_24 = [x["temp"] for x in itens if x["temp"] is not None]
+    min_24 = round(min(temps_24)) if temps_24 else None
+    tem_tempestade = any((x["wmo"] or 0) in (82, 95, 96, 99) for x in primeiras_12)
+    tem_chuva_forte = any((x["wmo"] or 0) == 65 or x["prec"] >= 5.0 for x in primeiras_12)
+    max_prob_12 = max((x["prob"] for x in primeiras_12), default=0)
+
+    if tem_tempestade:
+        resumo = "Tempestades nas próximas horas."
+    elif tem_chuva_forte:
+        resumo = "Chuva forte prevista nas próximas horas."
+    elif max_prob_12 >= 50:
+        resumo = "Pancadas de chuva previstas."
+    elif max_prob_12 >= 25:
+        resumo = "Chance isolada de chuva nas próximas horas."
+    else:
+        resumo = "Tempo firme nas próximas horas."
+
+    if min_24 is not None:
+        resumo += f" Mínima de {min_24}°C."
+
+    # Geometria das colunas e da curva SVG
+    col_w = 68
+    total_w = len(linha_tempo) * col_w
+    svg_h = 84
+    pad_top = 28
+    pad_bot = 16
+
+    t_vals = [x["temp"] for x in itens if x["temp"] is not None]
+    t_min = min(t_vals) if t_vals else 0
+    t_max = max(t_vals) if t_vals else 1
+    amplitude = max(t_max - t_min, 1.0)
+
+    pontos = []
+    cols_html = []
+    for idx, item in enumerate(linha_tempo):
+        cx = idx * col_w + col_w / 2
+        if item["tipo"] == "hora":
+            ico = icone_wmo(item["wmo"], item["is_day"])
+            prob_cor = "#93c5fd" if item["prob"] >= 40 else "#cbd5e1"
+            sub_txt = f"☂ {item['prob']}%"
+            cols_html.append(
+                f'<div class="col">'
+                f'<div class="hora">{item["label_hora"]}</div>'
+                f'<div class="icone">{ico}</div>'
+                f'<div class="sub" style="color:{prob_cor};">{sub_txt}</div>'
+                f'</div>'
+            )
+            if item["temp"] is not None:
+                norm = (item["temp"] - t_min) / amplitude
+                cy = (svg_h - pad_bot) - norm * (svg_h - pad_top - pad_bot)
+                pontos.append((cx, cy, round(item["temp"])))
+        else:
+            cols_html.append(
+                f'<div class="col">'
+                f'<div class="hora">{item["label_hora"]}</div>'
+                f'<div class="icone">{item["icone"]}</div>'
+                f'<div class="sub sol-txt">{item["texto"]}</div>'
+                f'</div>'
+            )
+
+    svg_elems = []
+    if len(pontos) >= 2:
+        d_parts = [f"M {pontos[0][0]:.1f} {pontos[0][1]:.1f}"]
+        for i in range(1, len(pontos)):
+            x0, y0, _ = pontos[i - 1]
+            x1, y1, _ = pontos[i]
+            mx = (x0 + x1) / 2
+            d_parts.append(f"C {mx:.1f} {y0:.1f}, {mx:.1f} {y1:.1f}, {x1:.1f} {y1:.1f}")
+        path_d = " ".join(d_parts)
+        svg_elems.append(
+            f'<path d="{path_d}" fill="none" stroke="rgba(226,232,240,0.65)" stroke-width="2.2" stroke-linecap="round"/>'
+        )
+
+    for cx, cy, t_int in pontos:
+        svg_elems.append(
+            f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="3.8" fill="#f8fafc" stroke="#162231" stroke-width="1.4"/>'
+            f'<text x="{cx:.1f}" y="{cy - 10:.1f}" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700" font-family="system-ui, sans-serif">{t_int}°</text>'
+        )
+
+    return f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <meta charset="utf-8" />
+    <style>
+      * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+      body {{
+        background: transparent;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        color: #f8fafc;
+        overflow: hidden;
+      }}
+      .card {{
+        background: linear-gradient(135deg, #1b2838 0%, #151e2b 100%);
+        border: 1px solid #284264;
+        border-radius: 14px;
+        padding: 14px 16px 10px 16px;
+      }}
+      .titulo {{
+        font-size: 15px;
+        font-weight: 700;
+        color: #f1f5f9;
+        padding-bottom: 10px;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+        margin-bottom: 10px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+      }}
+      .dica {{
+        font-size: 11px;
+        font-weight: 500;
+        color: #94a3b8;
+        white-space: nowrap;
+      }}
+      .scroller {{
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        padding-bottom: 6px;
+      }}
+      .scroller::-webkit-scrollbar {{
+        height: 5px;
+      }}
+      .scroller::-webkit-scrollbar-track {{
+        background: rgba(15, 23, 42, 0.4);
+        border-radius: 99px;
+      }}
+      .scroller::-webkit-scrollbar-thumb {{
+        background: rgba(148, 163, 184, 0.4);
+        border-radius: 99px;
+      }}
+      .inner {{
+        width: {total_w}px;
+      }}
+      .cols {{
+        display: flex;
+        width: {total_w}px;
+      }}
+      .col {{
+        width: {col_w}px;
+        flex: 0 0 {col_w}px;
+        text-align: center;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+      }}
+      .hora {{
+        font-size: 12.5px;
+        color: #cbd5e1;
+        font-weight: 500;
+      }}
+      .icone {{
+        font-size: 22px;
+        line-height: 1.1;
+      }}
+      .sub {{
+        font-size: 12px;
+        font-weight: 600;
+        color: #cbd5e1;
+      }}
+      .sol-txt {{
+        font-size: 11.5px;
+        color: #fde68a;
+        font-weight: 600;
+      }}
+      .curva {{
+        display: block;
+        margin-top: 2px;
+      }}
+    </style>
+    </head>
+    <body>
+      <div class="card">
+        <div class="titulo">
+          <span>{resumo}</span>
+          <span class="dica">24h · arraste →</span>
+        </div>
+        <div class="scroller">
+          <div class="inner">
+            <div class="cols">{''.join(cols_html)}</div>
+            <svg class="curva" width="{total_w}" height="{svg_h}" viewBox="0 0 {total_w} {svg_h}">
+              {''.join(svg_elems)}
+            </svg>
+          </div>
+        </div>
+      </div>
+    </body>
+    </html>
+    """
 
 
 def obter_tempo_agora(uf: str, info_cidade):
@@ -568,6 +864,15 @@ if agora and pd.notna(agora.get("temp")):
         """,
         unsafe_allow_html=True,
     )
+
+# Card Previsão 24h rolável (estilo app de celular com curva de temperatura + nascer/pôr-do-sol)
+try:
+    dados_24h = buscar_previsao_24h(float(info_cidade["latitude"]), float(info_cidade["longitude"]))
+    html_24h = montar_html_previsao_24h(dados_24h)
+    if html_24h:
+        components.html(html_24h, height=232, scrolling=False)
+except Exception:
+    pass
 
 row_max = df_cid.loc[df_cid["temperature_2m_max"].idxmax()]
 row_min = df_cid.loc[df_cid["temperature_2m_min"].idxmin()]
