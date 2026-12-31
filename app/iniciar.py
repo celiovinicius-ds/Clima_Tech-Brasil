@@ -141,7 +141,6 @@ MESES_PT = {
 
 
 def descrever_wmo(codigo, is_day=None) -> str:
-    # Se a API não informar is_day, usa o horário de Brasília (6h–18h = dia)
     if is_day is None or pd.isna(is_day):
         hora_br = datetime.now(timezone(timedelta(hours=-3))).hour
         dia = 6 <= hora_br < 18
@@ -189,7 +188,7 @@ def pasta_estado(uf: str) -> str:
     return f"dados/{uf.lower()}"
 
 
-@st.cache_data
+@st.cache_data(ttl=300)
 def carregar_municipios(uf: str) -> pd.DataFrame:
     prefixo = ESTADOS_CONFIG[uf]["prefixo"]
     caminho = f"{pasta_estado(uf)}/municipios_{prefixo}.csv"
@@ -197,6 +196,16 @@ def carregar_municipios(uf: str) -> pd.DataFrame:
     if "municipio" in df.columns and "nome" not in df.columns:
         df["nome"] = df["municipio"]
     return df
+
+
+def formatar_titulo_filtros(cfg: dict, total_cadastrados: int) -> str:
+    oficiais = cfg["total_municipios"]
+    extras = max(0, total_cadastrados - oficiais)
+    if extras == 1:
+        return f"Filtros — {cfg['nome']} ({oficiais} municípios + 1 distrito)"
+    if extras > 1:
+        return f"Filtros — {cfg['nome']} ({oficiais} municípios + {extras} distritos)"
+    return f"Filtros — {cfg['nome']} ({total_cadastrados} municípios)"
 
 
 def listar_anos_disponiveis(uf: str):
@@ -374,17 +383,23 @@ if not anos_disponiveis:
     )
     st.stop()
 
-st.sidebar.header(f"Filtros — {cfg['nome']} ({len(municipios)} municípios)")
+st.sidebar.header(formatar_titulo_filtros(cfg, len(municipios)))
 ano_sel = st.sidebar.selectbox("Ano", anos_disponiveis, index=0)
 
 df_ano = carregar_ano(uf_sel, ano_sel)
 cidades_no_ano = sorted(df_ano["nome_municipio"].unique())
 capital = cfg["capital"]
 idx_padrao = cidades_no_ano.index(capital) if capital in cidades_no_ano else 0
-cidade_sel = st.sidebar.selectbox("Município", cidades_no_ano, index=idx_padrao)
+cidade_sel = st.sidebar.selectbox("Município / Distrito", cidades_no_ano, index=idx_padrao)
+
+modo_chuva = st.sidebar.radio(
+    "Fonte da chuva",
+    ["Automático (maior anual)", "INPE/MERGE", "Open-Meteo"],
+    index=0,
+)
 
 if len(cidades_no_ano) < len(municipios):
-    st.sidebar.info(f"Ano {ano_sel} em coleta ({len(cidades_no_ano)}/{len(municipios)} municípios disponíveis).")
+    st.sidebar.info(f"Ano {ano_sel} em coleta ({len(cidades_no_ano)}/{len(municipios)} locais disponíveis).")
 
 info_cidade = municipios[municipios["nome"] == cidade_sel].iloc[0]
 df_cid = df_ano[df_ano["codigo_ibge"] == info_cidade["codigo_ibge"]].sort_values("data").copy()
@@ -400,22 +415,34 @@ chuva_merge_ano = df_cid["precipitation_sum"].sum()
 tem_om = "rain_sum" in df_cid.columns and df_cid["rain_sum"].notna().any()
 chuva_om_ano = df_cid["rain_sum"].sum() if tem_om else None
 
-if tem_om and chuva_om_ano > chuva_merge_ano:
+if modo_chuva == "Open-Meteo" and tem_om:
     fonte_chuva = "Open-Meteo"
     df_cid["chuva_ativa"] = df_cid["rain_sum"].fillna(df_cid["precipitation_sum"])
     sub_chuva = f"Fonte: Open-Meteo<br>INPE/MERGE: {chuva_merge_ano:.1f} mm"
-else:
+elif modo_chuva == "INPE/MERGE":
     fonte_chuva = "INPE/MERGE"
     df_cid["chuva_ativa"] = df_cid["precipitation_sum"]
     if tem_om:
         sub_chuva = f"Fonte: INPE/MERGE<br>Open-Meteo: {chuva_om_ano:.1f} mm"
     else:
         sub_chuva = f"Total anual em {ano_sel}"
+else:
+    if tem_om and chuva_om_ano > chuva_merge_ano:
+        fonte_chuva = "Open-Meteo"
+        df_cid["chuva_ativa"] = df_cid["rain_sum"].fillna(df_cid["precipitation_sum"])
+        sub_chuva = f"Fonte: Open-Meteo<br>INPE/MERGE: {chuva_merge_ano:.1f} mm"
+    else:
+        fonte_chuva = "INPE/MERGE"
+        df_cid["chuva_ativa"] = df_cid["precipitation_sum"]
+        if tem_om:
+            sub_chuva = f"Fonte: INPE/MERGE<br>Open-Meteo: {chuva_om_ano:.1f} mm"
+        else:
+            sub_chuva = f"Total anual em {ano_sel}"
 
 st.title(f"📊 ClimaTech Brasil: {cidade_sel} - {uf_sel} ({ano_sel})")
 st.caption(
     "Monitoramento meteorológico consolidado: temperatura, vento e radiação via **ERA5-Seamless (Open-Meteo)** "
-    "e precipitação usando a fonte de maior acumulado anual (**CPTEC/INPE MERGE** ou **Open-Meteo**)."
+    "e precipitação com comparação entre **CPTEC/INPE MERGE** e **Open-Meteo** (troque a fonte no menu lateral)."
 )
 
 # Card Tempo Agora (layout vertical mobile-first com dia/noite)
