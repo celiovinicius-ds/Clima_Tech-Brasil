@@ -1,0 +1,69 @@
+codigo_ibge,nome,municipio_sede,latitude,longitude,distancia_km,uf
+521530610,Alto Alvorada (Orizona),Orizona,-17.15058,-48.16164,19.4,GO
+521090110,Aparecida de Goiás (Itapaci),Itapaci,-15.00266,-49.82755,30.2,GO
+522230210,Assunção de Goiás (Vila Propício),Vila Propício,-15.20795,-48.69938,33.7,GO
+520640407,Auriverde (Crixás),Crixás,-14.84280,-50.00121,33.7,GO
+520760010,Bacilândia (Fazenda Nova),Fazenda Nova,-16.14477,-50.88520,12.2,GO
+521483810,Bandeirantes (Nova Crixás),Nova Crixás,-13.68946,-50.80025,67.9,GO
+520800407,Bezerra (Formosa),Formosa,-15.49310,-47.10700,25.2,GO
+520890515,Buenolândia (Goiás),Goiás,-15.80494,-50.30863,23.0,GO
+520753510,Caiçara (Faina),Faina,-15.52628,-50.16148,23.2,GO
+520890525,Calcilândia (Goiás),Goiás,-15.89920,-49.91136,24.7,GO
+521160210,Campolândia (Ivolândia),Ivolândia,-16.56092,-51.27484,51.6,GO
+520620610,Campos Lindos (Cristalina),Cristalina,-16.09580,-47.50959,75.5,GO
+521308710,Cana Brava (Minaçu),Minaçu,-13.50511,-48.36317,15.7,GO
+521220410,Canadá (Jussara),Jussara,-15.59801,-51.26329,51.8,GO
+520130615,Capelinha (Anicuns),Anicuns,-16.34723,-49.83985,18.4,GO
+522200510,Caraíba (Vianópolis),Vianópolis,-16.90810,-48.39932,22.4,GO
+521010910,Cavalheiro (Ipameri),Ipameri,-17.24974,-48.00169,55.0,GO
+520130620,Choupana (Anicuns),Anicuns,-16.33607,-50.07963,19.0,GO
+521120610,Cibele (Itapuranga),Itapuranga,-15.42428,-50.11586,23.4,GO
+520470610,Colinaçu (Campinorte),Campinorte,-14.07838,-48.97096,32.6,GO
+521760910,Córrego Rico (Planaltina),Planaltina,-15.17295,-47.77091,35.6,GO
+521120615,Diolândia (Itapuranga),Itapuranga,-15.39044,-49.93229,19.0,GO
+521010915,Domiciano Ribeiro (Ipameri),Ipameri,-16.91927,-47.70850,101.2,GO
+522000910,Forte (São João d'Aliança),São João d'Aliança,-14.30925,-47.29028,50.6,GO
+522160115,Geriaçu (Uruaçu),Uruaçu,-14.35827,-49.09345,19.1,GO
+520110810,Goialândia (Anápolis),Anápolis,-16.37546,-49.11723,18.3,GO
+520110815,Interlândia (Anápolis),Anápolis,-16.18946,-49.03255,17.6,GO
+522040510,Itaguaçu (São Simão),São Simão,-19.01319,-50.68083,14.2,GO
+521100810,Jacilândia (Itapirapuã),Itapirapuã,-15.60846,-50.93433,42.0,GO
+520753515,Jeroaquara (Faina),Faina,-15.37476,-50.50032,16.9,GO
+520110820,Joanápolis (Anápolis),Anápolis,-16.27111,-48.83334,14.3,GO
+520800415,Juscelino Kubitschek (Formosa),Formosa,-15.21486,-47.15706,41.0,GO
+521220415,Juscelândia (Jussara),Jussara,-15.30355,-51.28768,77.1,GO
+521880512,Lagoa do Bauzinho (Rio Verde),Rio Verde,-17.97037,-50.49183,49.4,GO
+521730210,Lagolândia (Pirenópolis),Pirenópolis,-15.62124,-49.02568,26.5,GO
+521295610,Lua Nova (Matrinchã),Matrinchã,-15.54004,-50.52758,26.2,GO
+521370710,Lucilândia (Montes Claros de Goiás),Montes Claros de Goiás,-16.04881,-51.26853,14.6,GO
+520910107,Marcianópolis (Goiatuba),Goiatuba,-17.96525,-50.00766,68.1,GO
+520017510,Mato Seco (Água Fria de Goiás),Água Fria de Goiás,-14.96973,-48.02288,25.9,GO
+521560320,Monte Alto (Padre Bernardo),Padre Bernardo,-15.61352,-48.21663,50.9,GO
+520860810,Natinópolis (Goianésia),Goianésia,-15.22543,-49.32313,24.2,GO
+521130515,Olaria do Angico (Itarumã),Itarumã,-19.23788,-50.81998,76.5,GO
+521880515,Ouroana (Rio Verde),Rio Verde,-18.13199,-50.61850,49.4,GO
+522160120,Pau Terra (Uruaçu),Uruaçu,-14.07764,-48.89107,56.4,GO
+521030715,Piloândia (Israelândia),Israelândia,-16.36646,-50.76943,15.9,GO
+520510908,Pires Belo (Catalão),Catalão,-17.92991,-47.78571,31.1,GO
+521370726,Ponte Alta do Araguaia (Montes Claros de Goiás),Montes Claros de Goiás,-15.88793,-51.78257,43.2,GO
+520010010,Posse d'Abadia (Abadiânia),Abadiânia,-16.09845,-48.80021,14.9,GO
+521370715,Registro do Araguaia (Montes Claros de Goiás),Montes Claros de Goiás,-15.73894,-51.82580,54.5,GO
+521880520,Riverlândia (Rio Verde),Rio Verde,-18.07231,-50.50439,53.8,GO
+520330215,Roselândia (Bela Vista de Goiás),Bela Vista de Goiás,-16.86302,-49.04229,15.3,GO
+520790710,Santa Maria (Flores de Goiás),Flores de Goiás,-14.75736,-46.67438,52.6,GO
+520800410,Santa Rosa (Formosa),Formosa,-15.08937,-47.18553,52.7,GO
+520510910,Santo Antônio do Rio Verde (Catalão),Catalão,-17.94731,-47.46306,56.3,GO
+520760015,Serra Dourada (Fazenda Nova),Fazenda Nova,-16.35344,-50.71175,20.2,GO
+520110830,Souzânia (Anápolis),Anápolis,-16.18340,-49.07703,20.8,GO
+521760915,São Gabriel de Goiás (Planaltina),Planaltina,-15.23133,-47.57438,24.8,GO
+520060525,São Jorge (Alto Paraíso de Goiás),Alto Paraíso de Goiás,-14.17669,-47.81339,33.1,GO
+521460610,São Luiz do Tocantins (Niquelândia),Niquelândia,-14.24216,-48.02519,53.0,GO
+521220425,São Sebastião do Rio Claro (Jussara),Jussara,-15.73937,-51.46058,65.1,GO
+522170010,Uruíta (Uruana),Uruana,-15.67038,-49.68832,19.0,GO
+520890545,Uvá (Goiás),Goiás,-15.89969,-50.44075,32.4,GO
+521890415,Valdelândia (Rubiataba),Rubiataba,-15.21741,-50.00352,22.2,GO
+520552130,Vila Borba (Colinas do Sul),Colinas do Sul,-13.90957,-48.07551,27.0,GO
+520870715,Vila Rica (Goiânia),Goiânia,-16.46238,-49.20393,25.7,GO
+521460625,Vila Taveira (Niquelândia),Niquelândia,-14.77269,-48.62261,38.3,GO
+520890540,Águas de São João (Goiás),Goiás,-15.64542,-50.58407,57.3,GO
+520970510,Oloana (Hidrolândia),Hidrolândia,-17.11627,-49.40874,25.5,GO
