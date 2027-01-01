@@ -157,19 +157,53 @@ MESES_PT = {
     9: "Setembro", 10: "Outubro", 11: "Novembro", 12: "Dezembro",
 }
 
+CODIGOS_CHUVA = {51, 53, 55, 61, 63, 65, 80, 81, 82}
+CODIGOS_TEMPESTADE = {95, 96, 99}
 
-def descrever_wmo(codigo, is_day=None) -> str:
+
+def _to_int_code(codigo):
+    try:
+        return int(codigo)
+    except (TypeError, ValueError):
+        return None
+
+
+def _eh_dia(is_day) -> bool:
     if is_day is None or pd.isna(is_day):
         hora_br = datetime.now(timezone(timedelta(hours=-3))).hour
-        dia = 6 <= hora_br < 18
-    else:
-        dia = int(is_day) == 1
+        return 6 <= hora_br < 18
+    return int(is_day) == 1
 
-    try:
-        c = int(codigo)
-    except (TypeError, ValueError):
-        return "🌤️ Tempo variável" if dia else "🌙 Tempo variável"
 
+def descrever_wmo(codigo, is_day=None, prob=None, prec=None) -> str:
+    dia = _eh_dia(is_day)
+    c = _to_int_code(codigo)
+    p = float(prob) if prob is not None and pd.notna(prob) else 0.0
+    v = float(prec) if prec is not None and pd.notna(prec) else 0.0
+
+    # 1. Trovoada manda em tudo
+    if c in (96, 99):
+        return "⛈️⚡ Tempestade com potencial de granizo"
+    if c == 95:
+        return "⛈️ Tempestades isoladas com raios e trovões"
+
+    # 2. Chance alta veta o sol / céu limpo
+    if p >= 80:
+        return "🌧️ Chuva"
+    if p >= 60:
+        return "🌦️ Pancadas de chuva na região" if dia else "🌧️ Pancadas de chuva na região"
+    if p >= 40:
+        return "🌥️ Possibilidade de chuva" if dia else "☁️ Possibilidade de chuva"
+
+    # 3. Volume confirma
+    if v > 0:
+        return "🌧️ Chuva" if v >= 0.5 else ("🌦️ Chuva isolada" if dia else "🌧️ Chuva isolada")
+
+    # Se volume == 0 e chance < 20%, não força chuva só pelo código
+    if p < 20 and c in CODIGOS_CHUVA:
+        return "⛅ Parcialmente nublado" if dia else "☁️ Parcialmente nublado"
+
+    # 4. Dia e noite / código normal abaixo de 40%
     if c == 0:
         return "☀️ Céu limpo" if dia else "🌙 Céu limpo"
     if c == 1:
@@ -182,32 +216,45 @@ def descrever_wmo(codigo, is_day=None) -> str:
         return "🌫️ Neblina"
     if c == 48:
         return "🌫️ Neblina densa"
-    if c in (51, 53, 55):
+    if c in (51, 53, 55, 80, 81):
         return "🌦️ Pancadas de chuva na região" if dia else "🌧️ Pancadas de chuva na região"
     if c in (61, 63):
         return "🌧️ Chuva"
-    if c == 65:
+    if c in (65, 82):
         return "🌧️ Chuva forte"
-    if c == 80:
-        return "🌦️ Chuva isolada" if dia else "🌧️ Chuva isolada"
-    if c == 81:
-        return "🌦️ Pancadas de chuva na região" if dia else "🌧️ Pancadas de chuva na região"
-    if c == 82:
-        return "⛈️ Chuva forte"
-    if c == 95:
-        return "⛈️ Tempestades isoladas com raios e trovões"
-    if c in (96, 99):
-        return "⛈️⚡ Tempestade com potencial de granizo"
 
-    return "🌤️ Tempo variável" if dia else "🌙 Tempo variável"
+    return "⛅ Parcialmente nublado" if (20 <= p < 40 and dia) else ("☁️ Parcialmente nublado" if 20 <= p < 40 else ("🌤️ Tempo variável" if dia else "🌙 Tempo variável"))
 
 
-def icone_wmo(codigo, is_day=1) -> str:
-    dia = int(is_day) == 1 if is_day is not None and pd.notna(is_day) else True
-    try:
-        c = int(codigo)
-    except (TypeError, ValueError):
-        return "🌤️" if dia else "🌙"
+def icone_wmo(codigo, is_day=1, prob=0, prec=0.0) -> str:
+    dia = _eh_dia(is_day)
+    c = _to_int_code(codigo)
+    p = float(prob) if prob is not None and pd.notna(prob) else 0.0
+    v = float(prec) if prec is not None and pd.notna(prec) else 0.0
+
+    # 1. Trovoada manda em tudo
+    if c in CODIGOS_TEMPESTADE:
+        return "⛈️"
+
+    # 2. Chance alta veta o sol (dia e noite)
+    if p >= 80:
+        return "🌧️"
+    if p >= 60:
+        return "🌦️" if dia else "🌧️"
+    if p >= 40:
+        return "🌥️" if dia else "☁️"
+
+    # 3. Volume confirma
+    if v > 0:
+        return "🌧️" if (v >= 0.5 or not dia) else "🌦️"
+
+    # Se volume == 0 e chance < 20%, não força chuva só pelo código
+    if p < 20 and c in CODIGOS_CHUVA:
+        return "⛅" if dia else "☁️"
+
+    # 4. Dia e noite abaixo de 40%
+    if 20 <= p < 40 and c in (0, 1, None):
+        return "⛅" if dia else "☁️"
 
     if c == 0:
         return "☀️" if dia else "🌙"
@@ -223,7 +270,7 @@ def icone_wmo(codigo, is_day=1) -> str:
         return "🌦️" if dia else "🌧️"
     if c in (61, 63, 65):
         return "🌧️"
-    if c in (82, 95, 96, 99):
+    if c == 82:
         return "⛈️"
     return "🌤️" if dia else "🌙"
 
@@ -515,22 +562,22 @@ def montar_html_previsao_24h(dados: dict) -> str:
 
     linha_tempo = sorted(itens + eventos_sol, key=lambda x: x["dt"])
 
-    # Frase-resumo automática coerente com a janela do dia/noite
+    # Título e ícone saem da mesma regra de negócio
     primeiras_12 = itens[:12]
     temps_24 = [x["temp"] for x in itens if x["temp"] is not None]
     min_24 = round(min(temps_24)) if temps_24 else None
-    tem_tempestade = any((x["wmo"] or 0) in (82, 95, 96, 99) for x in primeiras_12)
-    tem_chuva_forte = any((x["wmo"] or 0) == 65 or x["prec"] >= 5.0 for x in primeiras_12)
+    tem_trovoada = any(_to_int_code(x["wmo"]) in CODIGOS_TEMPESTADE for x in primeiras_12)
+    tem_chuva_forte = any(_to_int_code(x["wmo"]) in (65, 82) or x["prec"] >= 5.0 for x in primeiras_12)
     max_prob_12 = max((x["prob"] for x in primeiras_12), default=0)
 
-    if tem_tempestade:
-        resumo = "Tempestades nas próximas horas."
+    if tem_trovoada:
+        resumo = "Tempestades previstas nas próximas horas."
     elif tem_chuva_forte:
         resumo = "Chuva forte prevista nas próximas horas."
-    elif max_prob_12 >= 50:
+    elif max_prob_12 >= 60:
         resumo = "Pancadas de chuva previstas."
-    elif max_prob_12 >= 25:
-        resumo = "Chance isolada de chuva nas próximas horas."
+    elif max_prob_12 >= 40:
+        resumo = "Possibilidade de chuva nas próximas horas."
     else:
         resumo = "Tempo firme nas próximas horas."
 
@@ -557,7 +604,7 @@ def montar_html_previsao_24h(dados: dict) -> str:
     for idx, item in enumerate(linha_tempo):
         cx = idx * col_w + col_w / 2
         if item["tipo"] == "hora":
-            ico = icone_wmo(item["wmo"], item["is_day"])
+            ico = icone_wmo(item["wmo"], item["is_day"], prob=item["prob"], prec=item["prec"])
             prob_cor = "#93c5fd" if item["prob"] >= 40 else "#cbd5e1"
             sub_txt = f"☂ {item['prob']}%"
             cols_html.append(
@@ -898,7 +945,12 @@ st.caption(
 # Card Tempo Agora (layout vertical mobile-first com dia/noite + Índice UV)
 agora = obter_tempo_agora(uf_sel, info_cidade)
 if agora and pd.notna(agora.get("temp")):
-    condicao = descrever_wmo(agora.get("wmo"), agora.get("is_day"))
+    condicao = descrever_wmo(
+        agora.get("wmo"),
+        agora.get("is_day"),
+        prob=agora.get("prob"),
+        prec=agora.get("chuva"),
+    )
     sens_txt = (
         f"🌡️ Sensação térmica: <strong>{float(agora['sensacao']):.1f} °C</strong>"
         if pd.notna(agora.get("sensacao"))
@@ -1316,7 +1368,7 @@ meses_presentes = sorted(df_cid["mes"].unique())
 mes_sel = st.selectbox(
     "Escolha o mês para visualizar os dias:",
     meses_presentes,
-    index=len(meses_presentes) - 1,
+    index=len(meses_present) - 1,
     format_func=lambda m: MESES_PT[m],
 )
 
