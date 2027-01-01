@@ -339,7 +339,7 @@ def buscar_clima_atual_ao_vivo(lat: float, lon: float):
         "hourly": "precipitation_probability",
         "forecast_hours": 1,
         "daily": "temperature_2m_max,temperature_2m_min",
-        "forecast_days": 1,
+        "forecast_days": 2,
         "timezone": "America/Sao_Paulo",
     }
     r = requests.get(url, params=params, timeout=10)
@@ -348,13 +348,24 @@ def buscar_clima_atual_ao_vivo(lat: float, lon: float):
     cur = dados["current"]
     prob = dados.get("hourly", {}).get("precipitation_probability", [None])[0]
     daily = dados.get("daily", {})
-    t_max = daily.get("temperature_2m_max", [None])[0]
-    t_min = daily.get("temperature_2m_min", [None])[0]
+    maxs = daily.get("temperature_2m_max", [None])
+    mins = daily.get("temperature_2m_min", [None])
+
+    hora_br = datetime.now(timezone(timedelta(hours=-3))).hour
+    t_max = maxs[0] if maxs else None
+    if hora_br >= 16 and len(mins) > 1 and mins[1] is not None:
+        t_min = mins[1]
+        label_min = "Mín"
+    else:
+        t_min = mins[0] if mins else None
+        label_min = "Mín"
+
     return {
         "temp": cur.get("temperature_2m"),
         "sensacao": cur.get("apparent_temperature"),
         "t_max": t_max,
         "t_min": t_min,
+        "label_min": label_min,
         "umidade": cur.get("relative_humidity_2m"),
         "chuva": cur.get("precipitation"),
         "prob": prob,
@@ -439,7 +450,7 @@ def montar_html_previsao_24h(dados: dict) -> str:
 
     linha_tempo = sorted(itens + eventos_sol, key=lambda x: x["dt"])
 
-    # Frase-resumo automática estilo app de celular
+    # Frase-resumo automática coerente com a janela do dia/noite
     primeiras_12 = itens[:12]
     temps_24 = [x["temp"] for x in itens if x["temp"] is not None]
     min_24 = round(min(temps_24)) if temps_24 else None
@@ -459,7 +470,10 @@ def montar_html_previsao_24h(dados: dict) -> str:
         resumo = "Tempo firme nas próximas horas."
 
     if min_24 is not None:
-        resumo += f" Mínima de {min_24}°C."
+        if agora_br.hour >= 16:
+            resumo += f" Mínima de {min_24}°C esta madrugada."
+        else:
+            resumo += f" Mínima de {min_24}°C nas próximas 24h."
 
     # Geometria das colunas e da curva SVG
     col_w = 68
@@ -659,6 +673,7 @@ def obter_tempo_agora(uf: str, info_cidade):
             "sensacao": row.get("apparent_temperature"),
             "t_max": t_max,
             "t_min": t_min,
+            "label_min": "Mín",
             "umidade": row.get("relative_humidity_2m"),
             "chuva": row.get("precipitation"),
             "prob": row.get("precipitation_probability"),
@@ -826,9 +841,10 @@ if agora and pd.notna(agora.get("temp")):
     )
     max_min_txt = ""
     if pd.notna(agora.get("t_max")) and pd.notna(agora.get("t_min")):
+        label_min = agora.get("label_min", "Mín")
         max_min_txt = (
             f"↑ Máx: <strong>{float(agora['t_max']):.1f} °C</strong> · "
-            f"↓ Mín: <strong>{float(agora['t_min']):.1f} °C</strong>"
+            f"↓ {label_min}: <strong>{float(agora['t_min']):.1f} °C</strong>"
         )
     umid_txt = (
         f"💧 Umidade: <strong>{float(agora['umidade']):.0f}%</strong>"
