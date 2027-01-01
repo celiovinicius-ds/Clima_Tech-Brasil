@@ -228,6 +228,35 @@ def icone_wmo(codigo, is_day=1) -> str:
     return "🌤️" if dia else "🌙"
 
 
+def classificar_uv(uv_val: float) -> str:
+    if uv_val < 3:
+        return "Baixo"
+    if uv_val < 6:
+        return "Moderado"
+    if uv_val < 8:
+        return "Alto"
+    if uv_val < 11:
+        return "Muito alto"
+    return "Extremo"
+
+
+def configurar_eixo_x_data(df_serie: pd.DataFrame) -> dict:
+    """Evita labels tipo 23:59:59.9995 quando o ano só tem 1 ou poucos dias."""
+    datas_validas = df_serie["data"].dropna()
+    if datas_validas.empty:
+        return dict(tickformat="%d/%m/%Y")
+    qtd = datas_validas.nunique()
+    if qtd <= 7:
+        d_min = datas_validas.min() - pd.Timedelta(days=1)
+        d_max = datas_validas.max() + pd.Timedelta(days=1)
+        return dict(
+            range=[d_min, d_max],
+            tickformat="%d/%m/%Y",
+            dtick=86400000,
+        )
+    return dict(tickformat="%d/%m")
+
+
 def pasta_estado(uf: str) -> str:
     return f"dados/{uf.lower()}"
 
@@ -319,6 +348,14 @@ def carregar_clima_atual_local(uf: str):
 
 
 @st.cache_data(ttl=300)
+def carregar_previsao_24h_local(uf: str):
+    caminho = f"{pasta_estado(uf)}/previsao_24h.csv"
+    if not os.path.exists(caminho):
+        return None
+    return pd.read_csv(caminho)
+
+
+@st.cache_data(ttl=300)
 def carregar_previsao_local(uf: str):
     caminho_14 = f"{pasta_estado(uf)}/previsao_14dias.csv"
     if os.path.exists(caminho_14):
@@ -336,7 +373,7 @@ def buscar_clima_atual_ao_vivo(lat: float, lon: float):
         "latitude": lat,
         "longitude": lon,
         "current": "temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,weather_code,wind_speed_10m,is_day",
-        "hourly": "precipitation_probability",
+        "hourly": "precipitation_probability,uv_index",
         "forecast_hours": 1,
         "daily": "temperature_2m_max,temperature_2m_min",
         "forecast_days": 2,
@@ -346,7 +383,9 @@ def buscar_clima_atual_ao_vivo(lat: float, lon: float):
     r.raise_for_status()
     dados = r.json()
     cur = dados["current"]
-    prob = dados.get("hourly", {}).get("precipitation_probability", [None])[0]
+    hourly = dados.get("hourly", {})
+    prob = hourly.get("precipitation_probability", [None])[0]
+    uv = hourly.get("uv_index", [None])[0]
     daily = dados.get("daily", {})
     maxs = daily.get("temperature_2m_max", [None])
     mins = daily.get("temperature_2m_min", [None])
@@ -355,22 +394,20 @@ def buscar_clima_atual_ao_vivo(lat: float, lon: float):
     t_max = maxs[0] if maxs else None
     if hora_br >= 16 and len(mins) > 1 and mins[1] is not None:
         t_min = mins[1]
-        label_min = "Mín"
     else:
         t_min = mins[0] if mins else None
-        label_min = "Mín"
 
     return {
         "temp": cur.get("temperature_2m"),
         "sensacao": cur.get("apparent_temperature"),
         "t_max": t_max,
         "t_min": t_min,
-        "label_min": label_min,
         "umidade": cur.get("relative_humidity_2m"),
         "chuva": cur.get("precipitation"),
         "prob": prob,
         "wmo": cur.get("weather_code"),
         "vento": cur.get("wind_speed_10m"),
+        "uv": uv,
         "is_day": cur.get("is_day"),
         "origem": "ao vivo (Open-Meteo)",
     }
@@ -390,6 +427,34 @@ def buscar_previsao_24h(lat: float, lon: float) -> dict:
     r = requests.get(url, params=params, timeout=12)
     r.raise_for_status()
     return r.json()
+
+
+def obter_previsao_24h(uf: str, info_cidade):
+    try:
+        return buscar_previsao_24h(float(info_cidade["latitude"]), float(info_cidade["longitude"]))
+    except Exception:
+        df_local = carregar_previsao_24h_local(uf)
+        if df_local is None:
+            return None
+        df_c = df_local[df_local["codigo_ibge"] == info_cidade["codigo_ibge"]].sort_values("time")
+        if df_c.empty:
+            return None
+        daily = {}
+        if "sunrise" in df_c.columns and df_c["sunrise"].notna().any():
+            daily["sunrise"] = df_c["sunrise"].dropna().unique().tolist()
+        if "sunset" in df_c.columns and df_c["sunset"].notna().any():
+            daily["sunset"] = df_c["sunset"].dropna().unique().tolist()
+        return {
+            "hourly": {
+                "time": df_c["time"].astype(str).tolist(),
+                "temperature_2m": df_c["temperature_2m"].tolist(),
+                "precipitation_probability": df_c["precipitation_probability"].tolist(),
+                "precipitation": df_c["precipitation"].tolist() if "precipitation" in df_c.columns else [0.0] * len(df_c),
+                "weather_code": df_c["weather_code"].tolist(),
+                "is_day": df_c["is_day"].tolist() if "is_day" in df_c.columns else [1] * len(df_c),
+            },
+            "daily": daily,
+        }
 
 
 def montar_html_previsao_24h(dados: dict) -> str:
@@ -415,9 +480,9 @@ def montar_html_previsao_24h(dados: dict) -> str:
                 "dt": dt,
                 "tipo": "hora",
                 "label_hora": dt.strftime("%H:%M"),
-                "temp": float(temps[i]) if i < len(temps) and temps[i] is not None else None,
-                "prob": int(probs[i]) if i < len(probs) and probs[i] is not None else 0,
-                "prec": float(precs[i]) if i < len(precs) and precs[i] is not None else 0.0,
+                "temp": float(temps[i]) if i < len(temps) and temps[i] is not None and pd.notna(temps[i]) else None,
+                "prob": int(probs[i]) if i < len(probs) and probs[i] is not None and pd.notna(probs[i]) else 0,
+                "prec": float(precs[i]) if i < len(precs) and precs[i] is not None and pd.notna(precs[i]) else 0.0,
                 "wmo": wmos[i] if i < len(wmos) else None,
                 "is_day": is_days[i] if i < len(is_days) else 1,
             })
@@ -428,7 +493,7 @@ def montar_html_previsao_24h(dados: dict) -> str:
     # Insere Nascer-do-sol e Pôr-do-sol na posição cronológica exata
     eventos_sol = []
     for sr in daily.get("sunrise", []):
-        dt_sr = datetime.fromisoformat(sr)
+        dt_sr = datetime.fromisoformat(str(sr))
         if agora_br <= dt_sr <= fim_br:
             eventos_sol.append({
                 "dt": dt_sr,
@@ -438,7 +503,7 @@ def montar_html_previsao_24h(dados: dict) -> str:
                 "texto": "Nascer",
             })
     for ss in daily.get("sunset", []):
-        dt_ss = datetime.fromisoformat(ss)
+        dt_ss = datetime.fromisoformat(str(ss))
         if agora_br <= dt_ss <= fim_br:
             eventos_sol.append({
                 "dt": dt_ss,
@@ -673,12 +738,12 @@ def obter_tempo_agora(uf: str, info_cidade):
             "sensacao": row.get("apparent_temperature"),
             "t_max": t_max,
             "t_min": t_min,
-            "label_min": "Mín",
             "umidade": row.get("relative_humidity_2m"),
             "chuva": row.get("precipitation"),
             "prob": row.get("precipitation_probability"),
             "wmo": row.get("weather_code"),
             "vento": row.get("wind_speed_10m"),
+            "uv": row.get("uv_index") if "uv_index" in row else None,
             "is_day": row.get("is_day") if "is_day" in row else None,
             "origem": f"atualizado pelo robô em {row.get('atualizado_em', '')}",
         }
@@ -830,7 +895,7 @@ st.caption(
     "e precipitação com comparação entre **CPTEC/INPE MERGE** e **Open-Meteo** (troque a fonte no menu lateral)."
 )
 
-# Card Tempo Agora (layout vertical mobile-first com dia/noite)
+# Card Tempo Agora (layout vertical mobile-first com dia/noite + Índice UV)
 agora = obter_tempo_agora(uf_sel, info_cidade)
 if agora and pd.notna(agora.get("temp")):
     condicao = descrever_wmo(agora.get("wmo"), agora.get("is_day"))
@@ -841,10 +906,9 @@ if agora and pd.notna(agora.get("temp")):
     )
     max_min_txt = ""
     if pd.notna(agora.get("t_max")) and pd.notna(agora.get("t_min")):
-        label_min = agora.get("label_min", "Mín")
         max_min_txt = (
             f"↑ Máx: <strong>{float(agora['t_max']):.1f} °C</strong> · "
-            f"↓ {label_min}: <strong>{float(agora['t_min']):.1f} °C</strong>"
+            f"↓ Mín: <strong>{float(agora['t_min']):.1f} °C</strong>"
         )
     umid_txt = (
         f"💧 Umidade: <strong>{float(agora['umidade']):.0f}%</strong>"
@@ -858,6 +922,12 @@ if agora and pd.notna(agora.get("temp")):
         partes_linha4.append(f"💨 Vento: <strong>{float(agora['vento']):.1f} km/h</strong>")
     linha4_txt = " · ".join(partes_linha4)
 
+    uv_txt = ""
+    if pd.notna(agora.get("uv")):
+        uv_val = float(agora["uv"])
+        uv_cat = classificar_uv(uv_val)
+        uv_txt = f"☀️ Índice UV: <strong>{uv_val:.0f} ({uv_cat})</strong>"
+
     linhas_extra = ""
     if max_min_txt:
         linhas_extra += f'<div class="now-line">{max_min_txt}</div>'
@@ -865,6 +935,8 @@ if agora and pd.notna(agora.get("temp")):
         linhas_extra += f'<div class="now-line">{umid_txt}</div>'
     if linha4_txt:
         linhas_extra += f'<div class="now-line">{linha4_txt}</div>'
+    if uv_txt:
+        linhas_extra += f'<div class="now-line">{uv_txt}</div>'
 
     st.markdown(
         f"""
@@ -881,14 +953,12 @@ if agora and pd.notna(agora.get("temp")):
         unsafe_allow_html=True,
     )
 
-# Card Previsão 24h rolável (estilo app de celular com curva de temperatura + nascer/pôr-do-sol)
-try:
-    dados_24h = buscar_previsao_24h(float(info_cidade["latitude"]), float(info_cidade["longitude"]))
+# Card Previsão 24h rolável (ao vivo com fallback local)
+dados_24h = obter_previsao_24h(uf_sel, info_cidade)
+if dados_24h:
     html_24h = montar_html_previsao_24h(dados_24h)
     if html_24h:
         components.html(html_24h, height=232, scrolling=False)
-except Exception:
-    pass
 
 row_max = df_cid.loc[df_cid["temperature_2m_max"].idxmax()]
 row_min = df_cid.loc[df_cid["temperature_2m_min"].idxmin()]
@@ -943,6 +1013,9 @@ with c4:
 
 st.divider()
 
+eixo_x_cfg = configurar_eixo_x_data(df_cid)
+modo_linha = "lines+markers" if df_cid["data"].nunique() <= 7 else "lines"
+
 tab1, tab2, tab3, tab4, tab5 = st.tabs([
     "📈 Temperaturas",
     "🌧️ Precipitação Diária",
@@ -955,18 +1028,19 @@ with tab1:
     fig_temp = go.Figure()
     fig_temp.add_trace(go.Scatter(
         x=df_cid["data"], y=df_cid["temperature_2m_max"],
-        name="Máxima (°C)", line=dict(color="#ef4444", width=2)
+        name="Máxima (°C)", mode=modo_linha, line=dict(color="#ef4444", width=2)
     ))
     fig_temp.add_trace(go.Scatter(
         x=df_cid["data"], y=df_cid["temperature_2m_mean"],
-        name="Média (°C)", line=dict(color="#f59e0b", width=1.5, dash="dot")
+        name="Média (°C)", mode=modo_linha, line=dict(color="#f59e0b", width=1.5, dash="dot")
     ))
     fig_temp.add_trace(go.Scatter(
         x=df_cid["data"], y=df_cid["temperature_2m_min"],
-        name="Mínima (°C)", line=dict(color="#3b82f6", width=2)
+        name="Mínima (°C)", mode=modo_linha, line=dict(color="#3b82f6", width=2)
     ))
     fig_temp.update_layout(
         title=dict(text=f"Variação Térmica Diária ({ano_sel})", y=0.96),
+        xaxis=eixo_x_cfg,
         template="plotly_dark",
         paper_bgcolor="#0e1117",
         plot_bgcolor="#0e1117",
@@ -984,6 +1058,7 @@ with tab2:
     ))
     fig_chuva.update_layout(
         title=f"Precipitação Diária em {cidade_sel} - {uf_sel} ({ano_sel}) — {fonte_chuva}",
+        xaxis=eixo_x_cfg,
         template="plotly_dark",
         paper_bgcolor="#0e1117",
         plot_bgcolor="#0e1117",
@@ -993,20 +1068,44 @@ with tab2:
     st.plotly_chart(fig_chuva, use_container_width=True)
 
 with tab3:
-    fig_vr = go.Figure()
-    fig_vr.add_trace(go.Scatter(
+    fig_vento = go.Figure()
+    fig_vento.add_trace(go.Scatter(
         x=df_cid["data"], y=df_cid["wind_speed_10m_max"],
-        name="Vento Máx (km/h)", line=dict(color="#22c55e", width=1.8)
+        name="Vento Máx (km/h)", mode=modo_linha, line=dict(color="#22c55e", width=1.8)
     ))
-    fig_vr.update_layout(
+    fig_vento.update_layout(
         title=f"Velocidade Máxima do Vento ({ano_sel})",
+        xaxis=eixo_x_cfg,
+        yaxis_title="km/h",
         template="plotly_dark",
         paper_bgcolor="#0e1117",
         plot_bgcolor="#0e1117",
-        height=350,
+        height=330,
         margin=dict(l=10, r=10, t=55, b=10),
     )
-    st.plotly_chart(fig_vr, use_container_width=True)
+    st.plotly_chart(fig_vento, use_container_width=True)
+
+    if "shortwave_radiation_sum" in df_cid.columns and df_cid["shortwave_radiation_sum"].notna().any():
+        fig_rad = go.Figure()
+        fig_rad.add_trace(go.Scatter(
+            x=df_cid["data"], y=df_cid["shortwave_radiation_sum"],
+            name="Radiação Solar (MJ/m²)", mode=modo_linha,
+            line=dict(color="#f59e0b", width=1.8),
+            fill="tozeroy", fillcolor="rgba(245, 158, 11, 0.14)",
+        ))
+        fig_rad.update_layout(
+            title=f"Radiação Solar Diária ({ano_sel})",
+            xaxis=eixo_x_cfg,
+            yaxis_title="MJ/m²",
+            template="plotly_dark",
+            paper_bgcolor="#0e1117",
+            plot_bgcolor="#0e1117",
+            height=330,
+            margin=dict(l=10, r=10, t=55, b=10),
+        )
+        st.plotly_chart(fig_rad, use_container_width=True)
+    else:
+        st.info("Não há dados de radiação solar disponíveis para este período.")
 
 with tab4:
     config_prev = {
