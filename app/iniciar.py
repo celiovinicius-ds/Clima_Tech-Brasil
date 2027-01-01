@@ -1368,7 +1368,7 @@ meses_presentes = sorted(df_cid["mes"].unique())
 mes_sel = st.selectbox(
     "Escolha o mês para visualizar os dias:",
     meses_presentes,
-    index=len(meses_present) - 1,
+    index=len(meses_presentes) - 1,
     format_func=lambda m: MESES_PT[m],
 )
 
